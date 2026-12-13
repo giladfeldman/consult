@@ -1,0 +1,21 @@
+{
+  "_comment": "An example user config (copy it to your config folder as config.json, or point CONSULT_CONFIG at it). It makes consult stricter than the shipped defaults: Claude seats count only with a subscription login, the API keys and gateway addresses listed under env.strip never reach any seat, a Sol outage falls back to Fable first in a fixed order, and the free seat is never picked unless named. Objects merge key by key into seats.json; lists and single values replace; null removes.",
+  "schema_version": 2,
+  "policy": {"claude_auth": "subscription"},
+  "env": {
+    "strip": ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+              "OPENAI_API_KEY", "OPENAI_BASE_URL"]
+  },
+  "caller_map": {
+    "opus": ["sonnet", "sol"],
+    "sonnet": ["opus", "sol"],
+    "fable": ["opus", "sol"],
+    "haiku": ["sonnet", "sol"],
+    "claude": ["sonnet", "sol"],
+    "unknown": ["sonnet", "sol"]
+  },
+  "substitution": {
+    "sol": {"seats": ["fable", "luna", "opus"], "order": "fixed"}
+  },
+  "named_only": ["free"]
+}

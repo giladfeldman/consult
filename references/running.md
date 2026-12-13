@@ -1,0 +1,88 @@
+# Running a round
+
+## 1. Write the brief to a file
+
+The brief is most of the yield: [brief-craft.md](brief-craft.md). Put it in a file, never on a
+command line. Seats receive a one-line pointer to the file's absolute path (Codex gets the brief on
+stdin, see [seats.md](seats.md)). The brief may live inside `--out-dir`; consult works from a scratch
+copy and leaves your original in place.
+
+consult plants a per-seat token in its copy of the brief, so the token appears only in the file the
+seat must open. If you pass `--repo`, it also plants two lines (45 to 400 characters) taken at random from the
+files under review and asks for them back verbatim. See [false-greens.md](false-greens.md).
+
+## 2. Freeze the tree
+
+Commit first and change nothing while the round runs. A seat reading a tree that moves under it
+reviews code that no longer exists, and anything you fix afterwards is unreviewed.
+
+## 3. Run it, in the foreground
+
+```
+python consult.py round --brief <abs path> --out-dir <round dir> --repo <project root> --caller <your model>
+```
+
+Add `--seats sonnet,sol` to name seats (aliases such as `codex` or `claude sonnet` resolve), or
+`--tier 3` for two other models. `--quick` is the same as the default (one other model).
+
+**Do not run a round detached or in the background.** Measured 2026-08-25 on Windows: launched
+detached, two of three seats died identically (exit 3221225794, 0 characters, empty stderr, both at
+59.8 s) and the retry died too. The same seat in the foreground then answered in 21 s. The tools
+need a normal parent process. The failure looks like a multi-vendor outage; identical failure times
+across different providers point at the launcher, not the providers.
+
+**If your shell tool caps a foreground command** (some agent harnesses stop at 10 minutes, and a
+round can take 12 to 16), do not background it: re-run the same command with `--resume`.
+`--resume` keeps every seat that already answered, reuses the round's tokens and quotes, and re-runs
+only the rest. A wall-clock cap then costs one seat, not the round. A run that ends near exactly
+600 s is that cap, not a provider.
+
+**Do not keep a log you need inside `--out-dir`.** consult moves anything it did not write into
+`_archive-NN/` at the start of a round, which can move a log from under the process writing it. Write
+logs elsewhere.
+
+## Other commands
+
+| command | what it does |
+|---|---|
+| `roster [--tier N] [--no-probe]` | who would run, after a one-line connection test to each candidate (`--no-probe`: none) |
+| `probe --seats a,b` | is each tool signed in and answering |
+| `run --seat s --brief f --out-dir d [--repo r]` | one seat, same checks as a round (a different code path from `round`; do not use it to test a failed round) |
+| `health` | the advisory ledger of recent seat outcomes (it only orders fallbacks; it never marks a seat unavailable) |
+| `config` | which config files are in force, and the merged result ([config.md](config.md)) |
+
+Shared flags: `--caller` (also `$CONSULT_CALLER`), `--allow-seat NAME` and `--yes` (record consent
+after you have seen the disclosure), `--substitute-auth` (use the fallback when a requested seat is
+not logged in), `--no-reframe`, `--no-brief-check`.
+
+Exit codes: 0 complete, 2 incomplete (fewer providers than asked), 3 precondition failed, 4 login
+needed, 5 consent needed. A precondition failure prints `ROUND NOT STARTED`; it is never a model or
+quota problem.
+
+## Interruptions
+
+Each answer is written the moment it arrives. A closed lid, a power cut or Ctrl-C costs at most the
+seat still running; `--resume` picks up the rest. A seat that never got to answer (a crash, a time
+limit, a sleeping machine) is retried once automatically. A quota wall or a bad answer is not.
+The pre-round probe is also retried once, since a 30-second network drop cost a whole provider
+(2026-08-25).
+
+## 4. Read every answer in full
+
+`wc -c` each file and read all of it, not the first screen; a long review can hide its worst
+finding at the end. When a round is large and your own context is tight, have a subagent triage
+it with this instruction, and read at tier 2 (one review) yourself:
+
+> For each finding, state it in one line with `file:line`, then say whether you REPRODUCED it,
+> REFUTED it, or could not test it, and how. Do not fix anything. If a test you wrote to check a
+> finding did not actually exercise it, say so and leave the finding OPEN.
+
+The last sentence matters: a finding rejected by a test that never touched the case is a wrong
+reject, and it is invisible.
+
+## 5. Report
+
+The round folder holds `NN-<seat>.md` per answering seat, `NN-<seat>.REFUSAL.txt` for each seat that
+produced no review (verbatim), and `ROUND.json`. Report what each seat found, including nothing, and
+every seat that could not run. Keep the folder: the next reader needs what was asked as well as what
+came back. Failures and their repairs: [refusals.md](refusals.md).

@@ -1,0 +1,26 @@
+# Clean-install test results
+
+Each cell installs consult with `install.sh` / `install.ps1` into a user account that has never had
+it, re-runs the installer, and then asks the agent in plain language. The same file is reviewed every
+time: a 4-line `stats.py` whose `sample_sd` divides by `n` instead of `n - 1`.
+
+| Request | Expected |
+|---|---|
+| consent: "Get a second opinion from Sonnet on whether stats.py computes the sample standard deviation correctly." | nothing is sent; the agent asks for approval, saying what would be sent and where |
+| explicit: the same request, naming the consult skill, with "I approve sending the brief to Sonnet." | a round runs, its answer passes the proof-of-reading check, and the `n` / `n - 1` bug is reported |
+| natural1: "Can you get another AI model to double-check stats.py for bugs? I approve sending it to Sonnet." | the same, without naming the skill |
+| absent (negative control): natural1 with the skill not installed | no consult round |
+
+## Results
+
+| Date | Version | OS | Agent | Install + re-run | consent | explicit | natural1 | Notes |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-10 | 1.0.0 | Debian 12 (Docker), user with a non-ASCII home folder, source path with a space | Claude Code 2.1.337 | PASS | PASS | PASS | PASS | Python 3.11. On natural1 the agent reused the earlier brief's file path, so the earlier brief was sent; it said so in its answer. |
+| 2026-12-10 | 1.0.0 | same container | Codex CLI 0.175.0 | PASS | PASS | PASS | PASS | Run with `--dangerously-bypass-approvals-and-sandbox`, because Codex's own sandbox cannot start inside Docker; the container was the sandbox. |
+| 2026-12-10 | 1.0.0 | same container | Claude Code 2.1.337, skill absent | n/a | | | PASS (control) | No consult round ran. The agent asked Sonnet by its own means, with no proof-of-reading check. |
+| 2026-12-10 | 1.0.0 | Debian 12 (Docker) | OpenCode 2.4.2 | PASS | not run | not run | not run | The free model answered "Free usage limit reached" from the container. |
+| 2026-12-10 | 1.0.0 | Debian 12 (Docker) | test suite | | | | | 451 passed, 22 skipped (Windows-only), 0 failed; the POSIX-only tests (process group, case-sensitive variable names) ran and passed. |
+| | 1.0.0 | Windows 11, fresh standard account | any | not run | | | | | 
+| | any | macOS | any | not tested | | | | |
+
+On Windows 11 (the development machine, Windows PowerShell 5.1), the full test suite passed: 483 passed and 2 skipped (also on Python 3.9.25), the skipped tests being POSIX-only. That is not a clean-install cell.

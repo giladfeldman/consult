@@ -1,0 +1,33 @@
+[project]
+name = "consult"
+version = "1.0.0"
+description = "Agent skill: get a second opinion from another AI model through its own command-line tool, and count only answers that prove the model read the material."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "AGPL-3.0-only"
+authors = [{ name = "Gilad Feldman" }]
+# No run-time dependencies: the engine uses the Python standard library only.
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=7"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py39"
+line-length = 110
+
+[tool.ruff.lint]
+# Pinned so the lint result does not depend on the ruff version's defaults.
+select = ["E4", "E7", "E9", "F", "B", "BLE", "PLW1510", "RUF100"]
+
+[tool.ruff.lint.per-file-ignores]
+# argparse wiring keeps one short statement per option on a line
+"scripts/consult.py" = ["E702"]
+# test files: hand-rolled __main__ runners catch everything on purpose and report it
+"tests/*" = ["BLE001", "E702", "E741", "E731", "PLW1510", "B007", "F841", "B904"]

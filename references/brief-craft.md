@@ -1,0 +1,140 @@
+# Writing the brief
+
+The brief is most of the yield. The same seats on the same code return noise or nineteen
+reproducible defects depending on what you ask.
+
+## Ask for the risk, not the file
+
+Not "review this code". Ask the question whose wrong answer is expensive: *can this return a WRONG
+number rather than no number?* Five repairs sent to two seats with that question (2026-08-20) gave 14
+and 9 findings, nineteen distinct defects in code with 74 passing tests, all reproduced locally.
+
+Other framings that earn their tokens:
+
+- "What did these fixes BREAK, or leave HALF-DONE?" (aimed at a round of repairs)
+- "Try to REFUTE this conclusion. Default to refuted if uncertain."
+- "Which claim in this document is false about what the code actually does?" (for docs and handoffs)
+- A different lens per seat (correctness, security, does it reproduce) when a finding can fail in more
+  than one way.
+
+## Brief the class, not only the fix
+
+State the mechanism of a bug in one general sentence ("a separator is read as part of the number"),
+list the cases found so far and what they vary on (field, input shape, code path, output), and ask:
+"Before judging the fix, find OTHER members of this class; say which you searched and which you did
+not." A brief framed around the reported instance gets the instance back: in one project seventeen
+rounds briefed on "borrowed sample sizes" all passed, while the same mechanism still bound a p-value
+from an earlier clause of the same sentence. Briefed with the mechanism, the next round found five
+mechanisms and about 40 sites. consult prints a `CLASS` reminder when a fix brief lacks this.
+
+## Ask whether the thing should exist
+
+A consult inherits the brief's premises. Three providers once produced a careful protocol and none
+asked whether it should exist, because the brief did not invite the question. No gate can see this:
+nothing was false. For any brief asking for a plan, design or recommendation, include:
+
+```markdown
+Before answering the questions below: should this thing exist at all? "Do nothing" and "delete it"
+are allowed answers. If the premise is wrong, say so and stop.
+```
+
+That clause is not enough alone: seats can answer "yes, it should" while standing inside your frame.
+Also invite an attack on the brief:
+
+```markdown
+What question should I have asked instead? Name the assumptions this brief treats as settled, and
+say which of them you would attack. If both options are wrong, say so.
+```
+
+consult appends this second clause to the seats' copy of any design-style brief that lacks it, and
+never edits your original (`--no-reframe` skips it).
+
+## Unanimity is not evidence on facts nobody can observe
+
+When all seats recommend the same mechanism, check whether they could verify it in your environment.
+Agreement on a reasoning question is evidence; agreement on whether something runs on your machine is
+shared training data. Add:
+
+```markdown
+For every mechanism you recommend, name the ONE measurement that would show it does not work in this
+environment, and say whether you were able to make it. If not, mark it UNVERIFIED.
+```
+
+Before dispatch, consult prints an advisory checklist of the clauses a brief lacks (`--no-brief-check`
+silences it); it never blocks a round.
+
+## Scope the whole surface, and say so
+
+A priority list is a licence to stop. A prompt that named about ten files and deprioritised the rest
+left nine tools unreviewed. Prefer several scoped consults (one per stage or module) over one prompt
+with a priority list, and re-run after fixes land: anything fixed after a consult is unreviewed.
+
+## Freeze the tree, pin the commit
+
+Commit first and change nothing while the round runs. Say `FROZEN, read-only` in the first line,
+give the absolute root, and put the commit (`git rev-parse --short HEAD`) in the brief. Then:
+
+```markdown
+For every finding, quote the LINE YOU ARE CITING verbatim, immediately under the `file:line`. A
+finding whose quotation does not match the file at that commit is discarded.
+```
+
+In a measured 34-claim round, both refuted claims were a seat quoting superseded text as current.
+The quotation makes each claim checkable against the file.
+
+## Captured data: date it and say what the system was doing
+
+If the brief includes telemetry, a log excerpt, a config dump or an API response, state when it was
+captured, what the system was doing, and what triggers a capture. A seat once correctly reported a
+null field and correctly said it was unsure; the inference "never populated" was wrong because the
+sample came from a session that had not yet done anything. A null in a sample is a fact about the
+sample; whether it is a fact about the system depends on provenance only you can supply.
+
+## Structure that works
+
+```markdown
+# Review: <one line: what this code decides and who is hurt by a wrong answer>
+
+READ-ONLY. Do not edit, create or delete any file. Your final message IS the deliverable.
+
+## What this does and why a wrong result is expensive
+<2-4 sentences. Name the user-visible artifact a wrong value would reach.>
+
+## The risk I care about
+<the single question>
+
+## The defect class   (any brief about a fix or a bug)
+<the mechanism in one general sentence, members found so far, and the axes they vary on>
+
+## Files to read
+<absolute paths; say the files are UTF-8>
+
+## Answer these, in order
+1. ...
+
+## How to answer
+- Findings only; no summary of what the code does.
+- Each finding: `file:line`, the line quoted, one sentence on the defect, and a CONCRETE failure
+  scenario (inputs -> wrong output). Otherwise it is not a finding.
+- Treat comments and docstrings as claims to check against the code.
+- "Findings: 0" is a legitimate answer. Say which sections you read and what you looked for.
+- Rank by severity. Be concise.
+- Another consultant is answering the same brief independently and you will not see their answer; do
+  not soften toward a presumed consensus.
+```
+
+Do not write the verification token yourself; consult adds it to each seat's copy.
+
+## After the answers come back
+
+1. Read every answer in full ([running.md](running.md)).
+2. Every finding is a hypothesis until reproduced, whether you would accept or reject it. Models
+   are confidently wrong in both directions: a flagged bug reproduced exactly, while a model called a
+   working option "questionable" and was simply wrong.
+3. Never adjudicate a tool's defect with that same tool. "The tool cannot see it" is not "it is not
+   there"; go to the primary source.
+4. When two seats disagree, neither wins by authority. Reproduce the disputed claim. If it cannot be
+   reproduced either way, make the behaviour explicit instead of picking a side.
+5. Two models agreeing is evidence. Two models agreeing with you is weaker: they saw your framing.
+6. Give every confirmed defect a regression test you watched fail first, and keep the brief and every
+   answer with the change.

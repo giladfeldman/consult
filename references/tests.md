@@ -1,0 +1,89 @@
+# Tests
+
+Run from the repository root (needs `pytest`; no model is called, nothing leaves the computer):
+
+```
+python -m pytest -q
+```
+
+Most test files are named after the date the failure they guard was first measured. Every
+suite on disk is listed here (a test checks that the list is complete):
+
+- `test_consult.py` - seat registry, alias resolution, launchers, roster and ladder mechanics
+- `test_validate_output.py` - the answer checker: empty, refusal, quota, nonce and length rules
+- `test_public_core_20261210.py` - config overlay, environment allow-list, caller-relative tiers,
+  consent, resume binding, validator order, process-tree kill, state files
+- `test_release_hardening_20261210.py` - the answer key kept out of the round folder, full proof
+  for the review-gate bypass and for a failed process, consent per destination before any contact,
+  fresh-means-fresh resume, every helper command in the cleaned environment, Ctrl-C, accented
+  Windows account names
+- `test_release_hardening_r3_20261210.py` - one token and one set of quotes per seat, no round token
+  in any round file, more-than-half proof, the `proof` label, unknown exit status, echo of short or
+  re-indented lines, stream `result` events and late errors kept, named folders bound by their
+  files, `complete` counted per requested seat, consent on `probe`/`roster`/drift, per-seat drift
+  environment, Ctrl-C in a parallel round, a script shim that sets no exit code
+- `test_release_hardening_r4_20261210.py` - no seat starts or retries once a round is stopping,
+  no kill of an exited process by its number, consent checked inside the engine and against the
+  seat's effective gateway, a 128-bit round token, a seat run again on resume gets a new token
+  and new lines, a resume never reuses an answer whose file is gone, challenge lines never taken
+  from the brief and three quotes even from one file, implicit requests owed an answer, a
+  stream's final result first, echo counted by characters, a shim that reports an error, and a
+  regression check (never watched failing) for a shim path with brackets
+- `test_release_hardening_r5_20261210.py` - stopping one round never blocks or kills another
+  round or a probe, a stopped seat writes no row, a launcher's process group is still killed on
+  POSIX after the launcher exits (run on Linux only), consent checked where the brief is sent
+  and against every config selector, variable names without case, the working folder and an
+  environment that cannot be built, quotes must cover more than one file when drawn from more
+  than one, no two planted lines share the scored prefix, a re-run seat never gets its old lines
+  back, an answered seat gets no lines after the fact, a resume reuses only an unchanged answer
+  under the same key and keeps the request it answered, a brief handed back as a quoted list is
+  an echo, a stream's error result is not the answer, a consent refusal and a token-only round
+  say why
+- `test_release_hardening_r6_20261210.py` - a project's own OpenCode or Codex settings stop the
+  seat (a `--restricted` Claude seat reads none), POSIX variables differing only in case are
+  both compared (Linux only), a planted line is never contained in another or scored by a
+  prefix the brief holds, a tool's own failed result is never graded from interim text, one
+  answer answers one request, a dropped answer is really asked again, a progress file with no
+  key hash or taken over mid-round is not trusted, an answer finished before a stop is kept;
+  round 7: the single-seat command reports a refused seat, settings above a linked project are
+  found, a line inside another's tail is not planted with it, a tool's last result decides,
+  and a probe token inside a CLI error is not a live seat
+- `test_release_hardening_r8_20261210.py` - the single-seat command plants the same file
+  challenge as a round, a named file left without a planted line is said, the proof says how
+  many files its quotes covered, and an endpoint edited in OpenCode's or Codex's own config
+  file needs new consent while an unrelated edit does not
+- `test_release_hardening_r9_20261211.py` - consent sees a Codex URL changed inside a
+  multi-line string, an OpenCode endpoint read from a `{file:...}` or `{env:...}`
+  substitution, and the config folder the child is given rather than this process's; and
+  without a TOML reader (Python < 3.11) Codex's own tables are skipped unless the file has a
+  multi-line string, when the whole file decides
+- `test_round_20260822.py`, `test_round2_20260822.py`, `test_round3_20260822.py` - round
+  orchestration and the proof-of-reading challenge
+- `test_resilience.py` - retries, sleep detection, quick mode
+- `test_launch_20260825.py` - a tool that could not start is reported as such
+- `test_narration_20260825.py` - narration that is not a review
+- `test_usagescan_20260825.py` - usage-limit messages inside answers
+- `test_planfile_challenge_20260825.py` - answers recovered from plan files
+- `test_manifest_20260825.py` - `ROUND.json` matches what was resumed
+- `test_blockedsince_20260827.py` - blocked-seat bookkeeping
+- `test_challenge_length_20260827.py`, `test_challenge_venv_20260827.py`,
+  `test_challenge_tracked_only_20260828.py` - where challenge lines may come from
+- `test_archiver_named_files_20260924.py` - the round folder archiver keeps files the brief names
+- `test_challenge_analysis_20260924.py` - the side analysis of near-miss quotes
+- `test_collect_20260924.py` - every test file collects
+- `test_killed_seat_20260924.py` - a killed seat is not a quota failure
+- `test_refusal_evidence_20260924.py` - refusals are recorded verbatim
+- `test_auth_probe_20260925.py` - the login check under `policy.claude_auth: "subscription"`
+- `test_resume_merge_20260928.py` - resume keeps answers already given
+- `test_auth_gate_20261001.py` - a requested seat that is not signed in stops the round
+- `test_declared_coverage_20261001.py` - a seat that says it did not review is not counted
+- `test_free_seat_20261006.py` - the OpenCode seat
+- `test_brief_declined_20261008.py` - a brief declined as a suspected prompt injection
+- `test_effort_20261102.py` - reasoning-effort flags
+- `test_google_cli_forbidden_20261112.py` - Google CLIs are refused
+- `test_install.py` - the installers (Linux/macOS shell and Windows PowerShell)
+
+## Mutation guards
+
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 179 guards,
+one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

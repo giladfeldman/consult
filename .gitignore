@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+tmp/
+/.claude/
+.env
+.pytest_cache/
+TODO.md
+communications/
+.license-citation.json
+state/

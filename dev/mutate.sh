@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# mutate.sh -- break the guards on purpose and prove the tests notice.
+#
+# A regression test that has never failed against the real defect is decoration. This script
+# applies each documented mutation to a COPY of the module, runs the suite against the copy,
+# and prints the failure count. Nothing in the repository is modified.
+#
+# Expected (measured 2026-08-22):
+#   gate    M1 -> 16   M2 -> 9   M3 -> 1   M4 -> 1   M5 -> 1   M6 -> 2
+#   engine  E1 -> 5    E2 -> 1   E3 -> 2   E4 -> 3   E5 -> 1
+#   round   R1 -> 2    R2 -> 2   R3 -> 1   R4 -> 1   R5 -> 1   R6 -> 2
+#           (R* are the 2026-08-22 consult-round findings; see test_round_20260822.py)
+# A mutation that yields 0 failures means the guard it breaks is UNTESTED -- fix the suite,
+# not the number.
+#
+# Usage:
+#   bash mutate.sh                 # the false-green gate (M1..M6)
+#   bash mutate.sh --engine        # the dispatch engine (E1..E5)
+#   bash mutate.sh --narration     # narration wearing a review's clothes (W1..W6)
+#   bash mutate.sh --usagescan     # brief checklist, archiver, probe retry (Z1..Z6)
+#   bash mutate.sh --planfile      # plan-file recovery x the challenge (X1..X4)
+#   bash mutate.sh --manifest      # ROUND.json vs the files it names (N1..N4)
+#   bash mutate.sh --auth          # the Claude seat's auth-status probe (A1..A5)
+#   bash mutate.sh --coverage      # a seat that SAYS it did not review (D1..D8)
+#   bash mutate.sh --resume        # --resume merges, never drops an answer (K1..K5)
+#   bash mutate.sh --free          # the free seat's PWD, opencode config, stream parsing (F1..F6)
+#   bash mutate.sh --hardening     # the second release review's fixes (H1..H15)
+#   bash mutate.sh --hardening3    # the third release review's fixes (J1..J19)
+#   bash mutate.sh --hardening4    # the fourth release review's fixes (P1..P16)
+#   bash mutate.sh --hardening5    # the fifth release review's fixes (Q1..Q20)
+#   bash mutate.sh --hardening6    # the sixth release review's fixes (G1..G15)
+#   bash mutate.sh --hardening8    # the eighth release review's fixes (B1..B5)
+#   bash mutate.sh --hardening9    # the ninth release review's fixes (Y1..Y7)
+#   bash mutate.sh --all
+#   bash mutate.sh M3 E1
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+if command -v python3 >/dev/null 2>&1; then PY=python3; else PY=python; fi
+
+MUTANTS=()
+case "${1:-}" in
+  --engine) MUTANTS=(E1 E2 E3 E4 E5) ;;
+  --round)  MUTANTS=(R1 R2 R3 R4 R5 R6 S1 S2 S3 S4 T1 T2 T3 T4) ;;
+  --resilience) MUTANTS=(U1 U2 U3 U4 U5 U6 U7 U8 V1 V2 V3 V4) ;;
+  --narration)  MUTANTS=(W1 W2 W3 W4 W5 W6) ;;
+  --planfile)   MUTANTS=(X1 X2 X3 X4) ;;
+  --usagescan)  MUTANTS=(Z1 Z2 Z3 Z4 Z5 Z6 Z7) ;;
+  --manifest)   MUTANTS=(N1 N2 N3 N4) ;;
+  --auth)       MUTANTS=(A1 A2 A3 A4 A5) ;;
+  --coverage)   MUTANTS=(D1 D2 D3 D4 D5 D6 D7 D8) ;;
+  --resume)     MUTANTS=(K1 K2 K3 K4 K5) ;;
+  --free)       MUTANTS=(F1 F2 F3 F4 F5 F6) ;;
+  --hardening) MUTANTS=(H1 H2 H3 H4 H5 H6 H7 H8 H9 H10 H11 H12 H13 H14 H15) ;;
+  --hardening3) MUTANTS=(J1 J2 J3 J4 J5 J6 J7 J8 J9 J10 J11 J12 J13 J14 J15 J16 J17 J18 J19) ;;
+  --hardening4) MUTANTS=(P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 P11 P12 P13 P14 P15 P16) ;;
+  --hardening5) MUTANTS=(Q1 Q2 Q3 Q4 Q5 Q6 Q7 Q8 Q9 Q10 Q11 Q12 Q13 Q14 Q15 Q16 Q17 Q18 Q19 Q20) ;;
+  --hardening6) MUTANTS=(G1 G2 G3 G4 G5 G6 G7 G8 G9 G10 G11 G12 G13 G14 G15) ;;
+  --hardening8) MUTANTS=(B1 B2 B3 B4 B5) ;;
+  --hardening9) MUTANTS=(Y1 Y2 Y3 Y4 Y5 Y6 Y7) ;;
+  --all)    MUTANTS=(M1 M2 M3 M4 M5 M6 E1 E2 E3 E4 E5 R1 R2 R3 R4 R5 R6 S1 S2 S3 S4 T1 T2 T3 T4 U1 U2 U3 U4 U5 U6 U7 U8 V1 V2 V3 V4 W1 W2 W3 W4 W5 W6 X1 X2 X3 X4 Z1 Z2 Z3 Z4 Z5 Z6 Z7 N1 N2 N3 N4 A1 A2 A3 A4 A5 D1 D2 D3 D4 D5 D6 D7 D8 K1 K2 K3 K4 K5 F1 F2 F3 F4 F5 F6 H1 H2 H3 H4 H5 H6 H7 H8 H9 H10 H11 H12 H13 H14 H15 J1 J2 J3 J4 J5 J6 J7 J8 J9 J10 J11 J12 J13 J14 J15 J16 J17 J18 J19 P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 P11 P12 P13 P14 P15 P16 Q1 Q2 Q3 Q4 Q5 Q6 Q7 Q8 Q9 Q10 Q11 Q12 Q13 Q14 Q15 Q16 Q17 Q18 Q19 Q20 G1 G2 G3 G4 G5 G6 G7 G8 G9 G10 G11 G12 G13 G14 G15 B1 B2 B3 B4 B5 Y1 Y2 Y3 Y4 Y5 Y6 Y7) ;;
+  "")       MUTANTS=(M1 M2 M3 M4 M5 M6) ;;
+  *)        MUTANTS=("$@") ;;
+esac
+
+# NO DUPLICATE `case` LABELS. A shell `case` takes the FIRST matching branch and says
+# nothing about the rest, so a second `--planfile)` or `X*)` added later is DEAD -- and its
+# mutations silently run under whatever the earlier label chose.
+#
+# Measured 2026-08-25, and it is why this check exists rather than a note: two sessions
+# hardened the same module within one hour and both added selectors. `--planfile` resolved
+# to the OTHER family's ids, every one of them reported "MUTATION FAILED TO APPLY", and the
+# `X*)` route silently disabled `--usagescan`'s routing to its own suite. `_mutate_apply.py`
+# already refuses duplicate ids on the Python side; this is the same failure one file over.
+# `tr -d '[:space:]'` IS THE WRONG TOOL HERE and the first version used it: GNU tr honours
+# the class, newlines included, so every label collapsed onto ONE line and `uniq -d` saw a
+# single record. The guard reported clean against a file with a real duplicate in it -- a
+# decoration inside the check that exists to stop decorations. `sed` trims the indent and
+# leaves the line structure alone. Caught only by running the two-sided control.
+# SCOPED PER `case` BLOCK. The second version keyed on the label alone and reported the
+# CLEAN file dirty: `*)` is the default arm of BOTH case statements here, which is correct
+# shell and not a duplicate at all. A gate that cries wolf on a healthy tree gets disabled,
+# so the key is (block number, label) -- a repeat only counts inside one case.
+dupe_labels="$(awk '
+  /^[[:space:]]*case[[:space:]]/ { blk++; next }
+  blk && match($0, /^[[:space:]]+[^ )]+\)/) {
+      lbl = substr($0, RSTART, RLENGTH); sub(/^[[:space:]]+/, "", lbl);
+      print blk "\t" lbl }
+' "$0" | sort | uniq -d | cut -f2 | tr '\n' ' ')"
+if [ -n "${dupe_labels// /}" ]; then
+  echo "!! DUPLICATE case LABEL(S) in $(basename "$0"): $dupe_labels"
+  echo "   A shell case takes the FIRST match, so the later branch never runs and the"
+  echo "   mutations it names are tested by the wrong suite -- or not at all."
+  exit 1
+fi
+
+# COMPILE-CHECK EVERY SOURCE FIRST.
+#
+# Six times in three days, content containing backslash escapes was written through a Bash
+# heredoc and came back with the escapes eaten -- a literal newline inside a string literal,
+# producing a file that will not parse. The lesson was written down after the first one and
+# did not stop the next five, so it is a check now rather than a note. A mangled source
+# otherwise surfaces as "MUTATION FAILED TO APPLY (anchor moved)" for every mutation at once,
+# which points at the wrong thing entirely.
+for f in "$HERE"/*.py "$ROOT"/scripts/*.py "$ROOT"/tests/*.py; do
+  if ! "$PY" -m py_compile "$f" 2>/dev/null; then
+    echo "!! $(basename "$f") DOES NOT PARSE."
+    "$PY" -m py_compile "$f" 2>&1 | tail -3
+    echo "   If this is an unterminated string literal, suspect a heredoc that ate a \\n."
+    echo "   Rewrite that file with the Write/Edit tool, never a heredoc."
+    exit 1
+  fi
+done
+
+rc_total=0
+for m in "${MUTANTS[@]}"; do
+  d="$(mktemp -d)"
+  # Mirror the repo layout in the copy: scripts/, tests/ (with conftest.py), seats.json.
+  mkdir -p "$d/scripts" "$d/tests" || { echo "$m -> cannot create scratch"; rc_total=1; continue; }
+  cp "$ROOT/seats.json" "$d/seats.json" && cp "$ROOT"/scripts/*.py "$d/scripts/"      && cp "$ROOT"/tests/*.py "$d/tests/"      || { echo "$m -> copy into scratch failed"; rc_total=1; rm -rf "$d"; continue; }
+  # THE UNMUTATED COPY MUST IMPORT. A module missing from the copy makes every suite die on
+  # ImportError, which would report every mutant "caught" while nothing was tested.
+  if ! (cd "$d/scripts" && "$PY" -c "import consult, validate_output" >/dev/null 2>&1); then
+    echo "!! $m -> the scratch copy does not import:"
+    (cd "$d/scripts" && "$PY" -c "import consult, validate_output" 2>&1 | tail -2)
+    rm -rf "$d"; exit 1
+  fi
+  case "$m" in
+    E*)        suite="test_consult.py";         target="scripts/consult.py" ;;
+    R2|R3)     suite="test_round_20260822.py";  target="scripts/consult.py" ;;
+    R*)        suite="test_round_20260822.py";  target="scripts/validate_output.py" ;;
+    S*)        suite="test_round2_20260822.py"; target="scripts/validate_output.py" ;;
+    T*)        suite="test_round3_20260822.py"; target="scripts/validate_output.py" ;;
+    U5)        suite="test_resilience.py";       target="scripts/validate_output.py" ;;
+    U*)        suite="test_resilience.py";       target="scripts/consult.py" ;;
+    V*)        suite="test_launch_20260825.py";  target="scripts/validate_output.py" ;;
+    W*)        suite="test_narration_20260825.py"; target="scripts/validate_output.py" ;;
+    X*)        suite="test_planfile_challenge_20260825.py"; target="scripts/validate_output.py" ;;
+    Z6)        suite="test_usagescan_20260825.py"; target="scripts/validate_output.py" ;;
+    Z*)        suite="test_usagescan_20260825.py"; target="scripts/consult.py" ;;
+    N*)        suite="test_manifest_20260825.py"; target="scripts/consult.py" ;;
+    A*)        suite="test_auth_probe_20260925.py"; target="scripts/consult.py" ;;
+    D*)        suite="test_declared_coverage_20261001.py"; target="scripts/validate_output.py" ;;
+    K*)        suite="test_resume_merge_20260928.py"; target="scripts/consult.py" ;;
+    F5|F6)     suite="test_free_seat_20261006.py"; target="scripts/validate_output.py" ;;
+    H1|H2|H3|H4) suite="test_release_hardening_20261210.py"; target="scripts/validate_output.py" ;;
+    H14)       suite="test_release_hardening_20261210.py"; target="scripts/model_drift.py" ;;
+    H*)        suite="test_release_hardening_20261210.py"; target="scripts/consult.py" ;;
+    J19)       suite="test_declared_coverage_20261001.py"; target="scripts/validate_output.py" ;;
+    J3|J4|J5|J6|J7|J8|J9) suite="test_release_hardening_r3_20261210.py"; target="scripts/validate_output.py" ;;
+    J17|J18)   suite="test_release_hardening_r3_20261210.py"; target="scripts/model_drift.py" ;;
+    J*)        suite="test_release_hardening_r3_20261210.py"; target="scripts/consult.py" ;;
+    Y*)        suite="test_release_hardening_r9_20261211.py"; target="scripts/consult.py" ;;
+    B3)        suite="test_release_hardening_r8_20261210.py"; target="scripts/validate_output.py" ;;
+    B*)        suite="test_release_hardening_r8_20261210.py"; target="scripts/consult.py" ;;
+    G5|G14)    suite="test_release_hardening_r6_20261210.py"; target="scripts/validate_output.py" ;;
+    G*)        suite="test_release_hardening_r6_20261210.py"; target="scripts/consult.py" ;;
+    Q10|Q17|Q18) suite="test_release_hardening_r5_20261210.py"; target="scripts/validate_output.py" ;;
+    Q*)        suite="test_release_hardening_r5_20261210.py"; target="scripts/consult.py" ;;
+    P13|P15)   suite="test_release_hardening_r4_20261210.py"; target="scripts/validate_output.py" ;;
+    P*)        suite="test_release_hardening_r4_20261210.py"; target="scripts/consult.py" ;;
+    F*)        suite="test_free_seat_20261006.py"; target="scripts/consult.py" ;;
+    *)         suite="test_validate_output.py"; target="scripts/validate_output.py" ;;
+  esac
+  ( cd "$d" && "$PY" "$HERE/_mutate_apply.py" "$m" "$target" ) || {
+      echo "$m -> MUTATION FAILED TO APPLY (anchor moved)"; rc_total=1; rm -rf "$d"; continue; }
+  # pytest, not the file's own __main__ runner: the suites rely on conftest.py fixtures.
+  last="$( cd "$d" && "$PY" -m pytest -q -p no:cacheprovider "tests/$suite" 2>&1 | tail -1 )"
+  case "$last" in
+    *" failed"*) n="$(echo "$last" | grep -oE '[0-9]+ failed' | grep -oE '[0-9]+') failure(s)" ;;
+    *" passed"*) n="0 failure(s)" ;;
+    *) n="$last" ;;
+  esac
+  echo "$m -> $n"
+  # Anything that is not "<N> failure(s)" with N>0 means the mutation proved nothing:
+  # either the guard is untested, or the suite could not even run.
+  case "$n" in
+    "0 failure(s)") echo "   !! $m broke a guard nothing tests"; rc_total=1 ;;
+    *" failure(s)") : ;;
+    *) echo "   !! $m did not produce a test result -- the suite failed to run"; rc_total=1 ;;
+  esac
+  rm -rf "$d"
+done
+exit $rc_total

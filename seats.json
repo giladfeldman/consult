@@ -1,0 +1,471 @@
+{
+  "_comment": "Seat registry for consult. Each argv was run and checked on the date in its measured_on. Change an incantation only after re-probing it. Your own settings go in a separate overlay file (see references/config.md), never here.",
+  "schema_version": 2,
+  "measured_on": "2026-12-10",
+  "min_review_chars": 120,
+  "default_roster": [
+    "@other"
+  ],
+  "tiers": {
+    "2": [
+      "@other"
+    ],
+    "3": [
+      "@other",
+      "@other2"
+    ]
+  },
+  "caller_map": {
+    "opus": [
+      "sol",
+      "sonnet"
+    ],
+    "sonnet": [
+      "sol",
+      "opus"
+    ],
+    "fable": [
+      "sol",
+      "opus"
+    ],
+    "haiku": [
+      "sol",
+      "sonnet"
+    ],
+    "claude": [
+      "sol",
+      "sonnet"
+    ],
+    "sol": [
+      "opus",
+      "luna"
+    ],
+    "luna": [
+      "opus",
+      "sol"
+    ],
+    "openai": [
+      "opus",
+      "sonnet"
+    ],
+    "unknown": [
+      "sonnet",
+      "sol"
+    ]
+  },
+  "substitution": {
+    "sonnet": [
+      "opus",
+      "haiku"
+    ],
+    "opus": [
+      "sonnet",
+      "fable"
+    ],
+    "fable": [
+      "opus",
+      "sonnet"
+    ],
+    "haiku": [
+      "sonnet"
+    ],
+    "sol": [
+      "luna",
+      "opus"
+    ],
+    "luna": [
+      "sol",
+      "opus"
+    ]
+  },
+  "named_only": [
+    "free"
+  ],
+  "env": {
+    "allow": [],
+    "strip": []
+  },
+  "policy": {
+    "claude_auth": "any"
+  },
+  "consent": {
+    "preapproved": []
+  },
+  "forbidden": {
+    "claude-through-a-gateway": {
+      "match": [
+        "claude-",
+        "opus",
+        "sonnet",
+        "fable",
+        "haiku"
+      ],
+      "via": [
+        "opencode"
+      ],
+      "reason": "A Claude model reached through another tool's gateway is billed by that gateway. Use the `claude` CLI for Claude models."
+    },
+    "google-cli-login": {
+      "match": [
+        ""
+      ],
+      "via": [
+        "agy",
+        "gemini",
+        "antigravity"
+      ],
+      "reason": "Google's terms for the Gemini CLI and Antigravity logins forbid access through third-party software; consult does not drive them."
+    }
+  },
+  "seats": {
+    "sonnet": {
+      "display": "Claude Sonnet (newest, `sonnet` alias)",
+      "provider": "anthropic",
+      "family": "claude",
+      "billing": "anthropic",
+      "quota_scope": "model",
+      "aliases": [
+        "sonnet",
+        "claude sonnet",
+        "claude-sonnet"
+      ],
+      "shell": "bash",
+      "cli": "claude",
+      "argv": [
+        "claude",
+        "--restricted",
+        "--tools",
+        "Read,Grep,Glob",
+        "--disable-slash-commands",
+        "--print",
+        "--model",
+        "sonnet",
+        "--permission-mode",
+        "plan",
+        "--strict-mcp-config"
+      ],
+      "prompt_mode": "argv",
+      "output_format": "text",
+      "pass_env": [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CONFIG_DIR"
+      ],
+      "cwd": "repo",
+      "read_only": true,
+      "reads": "add_dirs",
+      "restricted_add_dirs": true,
+      "timeout_s": 900,
+      "probe_mode": "auth-status",
+      "probe_argv": [
+        "claude",
+        "--print",
+        "--model",
+        "sonnet",
+        "--permission-mode",
+        "plan",
+        "--strict-mcp-config"
+      ],
+      "measured_on": "2026-12-10",
+      "note": "Read-only: --permission-mode plan and only the Read, Grep and Glob tools. --restricted skips user/project settings (hooks, CLAUDE.md, memory) and confines file reads to the working folder plus each --add-dir, so consult adds the folder of the brief and of every file the brief names outside --repo. Liveness is `claude auth status` (no model call); the seat is labelled auth-checked-only until it answers a real brief."
+    },
+    "opus": {
+      "display": "Claude Opus (newest, `opus` alias)",
+      "provider": "anthropic",
+      "family": "claude",
+      "billing": "anthropic",
+      "quota_scope": "model",
+      "aliases": [
+        "opus",
+        "claude opus",
+        "claude-opus"
+      ],
+      "shell": "bash",
+      "cli": "claude",
+      "argv": [
+        "claude",
+        "--restricted",
+        "--tools",
+        "Read,Grep,Glob",
+        "--disable-slash-commands",
+        "--print",
+        "--model",
+        "opus",
+        "--permission-mode",
+        "plan",
+        "--strict-mcp-config"
+      ],
+      "prompt_mode": "argv",
+      "output_format": "text",
+      "pass_env": [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CONFIG_DIR"
+      ],
+      "cwd": "repo",
+      "read_only": true,
+      "reads": "add_dirs",
+      "restricted_add_dirs": true,
+      "timeout_s": 900,
+      "probe_mode": "auth-status",
+      "probe_argv": [
+        "claude",
+        "--print",
+        "--model",
+        "opus",
+        "--permission-mode",
+        "plan",
+        "--strict-mcp-config"
+      ],
+      "measured_on": "2026-12-10",
+      "note": "Read-only: --permission-mode plan and only the Read, Grep and Glob tools. --restricted skips user/project settings (hooks, CLAUDE.md, memory) and confines file reads to the working folder plus each --add-dir, so consult adds the folder of the brief and of every file the brief names outside --repo. Liveness is `claude auth status` (no model call); the seat is labelled auth-checked-only until it answers a real brief."
+    },
+    "fable": {
+      "display": "Claude Fable (newest, `fable` alias)",
+      "provider": "anthropic",
+      "family": "claude",
+      "billing": "anthropic",
+      "quota_scope": "model",
+      "aliases": [
+        "fable",
+        "claude fable",
+        "claude-fable"
+      ],
+      "shell": "bash",
+      "cli": "claude",
+      "argv": [
+        "claude",
+        "--restricted",
+        "--tools",
+        "Read,Grep,Glob",
+        "--disable-slash-commands",
+        "--print",
+        "--model",
+        "fable",
+        "--permission-mode",
+        "plan",
+        "--strict-mcp-config"
+      ],
+      "prompt_mode": "argv",
+      "output_format": "text",
+      "pass_env": [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CONFIG_DIR"
+      ],
+      "cwd": "repo",
+      "read_only": true,
+      "reads": "add_dirs",
+      "restricted_add_dirs": true,
+      "timeout_s": 900,
+      "probe_mode": "auth-status",
+      "probe_argv": [
+        "claude",
+        "--print",
+        "--model",
+        "claude-fable-5-2",
+        "--permission-mode",
+        "plan",
+        "--strict-mcp-config"
+      ],
+      "measured_on": "2026-12-10",
+      "note": "Read-only: --permission-mode plan and only the Read, Grep and Glob tools. --restricted skips user/project settings (hooks, CLAUDE.md, memory) and confines file reads to the working folder plus each --add-dir, so consult adds the folder of the brief and of every file the brief names outside --repo. Liveness is `claude auth status` (no model call); the seat is labelled auth-checked-only until it answers a real brief."
+    },
+    "haiku": {
+      "display": "Claude Haiku (newest, `haiku` alias)",
+      "provider": "anthropic",
+      "family": "claude",
+      "billing": "anthropic",
+      "quota_scope": "model",
+      "aliases": [
+        "haiku",
+        "claude haiku",
+        "claude-haiku"
+      ],
+      "shell": "bash",
+      "cli": "claude",
+      "argv": [
+        "claude",
+        "--restricted",
+        "--tools",
+        "Read,Grep,Glob",
+        "--disable-slash-commands",
+        "--print",
+        "--model",
+        "haiku",
+        "--permission-mode",
+        "plan",
+        "--strict-mcp-config"
+      ],
+      "prompt_mode": "argv",
+      "output_format": "text",
+      "pass_env": [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CONFIG_DIR"
+      ],
+      "cwd": "repo",
+      "read_only": true,
+      "reads": "add_dirs",
+      "restricted_add_dirs": true,
+      "timeout_s": 900,
+      "probe_mode": "auth-status",
+      "probe_argv": [
+        "claude",
+        "--print",
+        "--model",
+        "haiku",
+        "--permission-mode",
+        "plan",
+        "--strict-mcp-config"
+      ],
+      "measured_on": "2026-12-10",
+      "note": "Read-only: --permission-mode plan and only the Read, Grep and Glob tools. --restricted skips user/project settings (hooks, CLAUDE.md, memory) and confines file reads to the working folder plus each --add-dir, so consult adds the folder of the brief and of every file the brief names outside --repo. Liveness is `claude auth status` (no model call); the seat is labelled auth-checked-only until it answers a real brief."
+    },
+    "sol": {
+      "display": "GPT-6.2 Sol (Codex CLI)",
+      "provider": "openai",
+      "family": "openai",
+      "billing": "openai",
+      "quota_scope": "account",
+      "aliases": [
+        "sol",
+        "codex",
+        "codex cli",
+        "chatgpt",
+        "gpt-6.2-sol"
+      ],
+      "shell": "bash",
+      "cli": "codex",
+      "argv": [
+        "codex",
+        "exec",
+        "--sandbox",
+        "read-only",
+        "--skip-git-repo-check",
+        "-m",
+        "gpt-6.2-sol"
+      ],
+      "prompt_mode": "stdin",
+      "output_format": "text",
+      "pass_env": [
+        "CODEX_HOME",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL"
+      ],
+      "cwd": "repo",
+      "read_only": true,
+      "reads": "anywhere",
+      "timeout_s": 1200,
+      "probe_argv": [
+        "codex",
+        "exec",
+        "--sandbox",
+        "read-only",
+        "--skip-git-repo-check",
+        "-m",
+        "gpt-6.2-sol"
+      ],
+      "measured_on": "2026-12-10",
+      "note": "--sandbox read-only is required: a user's ~/.codex/config.toml may grant full write access, and a bare `codex exec` would then be able to change files. --skip-git-repo-check is required outside a git repository (otherwise exit 0 with no output). The brief goes on stdin (`codex exec ... -`) because the read-only sandbox may refuse files outside the workspace. The model id is pinned (gpt-6.2-sol); `model_drift.py` reports when a newer one exists, and an account without access to it gets HTTP 400 'model is not supported'."
+    },
+    "luna": {
+      "display": "GPT-6 Luna (Codex CLI)",
+      "provider": "openai",
+      "family": "openai",
+      "billing": "openai",
+      "quota_scope": "account",
+      "aliases": [
+        "luna",
+        "gpt-6-luna"
+      ],
+      "shell": "bash",
+      "cli": "codex",
+      "argv": [
+        "codex",
+        "exec",
+        "--sandbox",
+        "read-only",
+        "--skip-git-repo-check",
+        "-m",
+        "gpt-6-luna"
+      ],
+      "prompt_mode": "stdin",
+      "output_format": "text",
+      "pass_env": [
+        "CODEX_HOME",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL"
+      ],
+      "cwd": "repo",
+      "read_only": true,
+      "reads": "anywhere",
+      "timeout_s": 1200,
+      "probe_argv": [
+        "codex",
+        "exec",
+        "--sandbox",
+        "read-only",
+        "--skip-git-repo-check",
+        "-m",
+        "gpt-6-luna"
+      ],
+      "measured_on": "2026-12-10",
+      "note": "--sandbox read-only is required: a user's ~/.codex/config.toml may grant full write access, and a bare `codex exec` would then be able to change files. --skip-git-repo-check is required outside a git repository (otherwise exit 0 with no output). The brief goes on stdin (`codex exec ... -`) because the read-only sandbox may refuse files outside the workspace. The model id is pinned (gpt-6-luna); `model_drift.py` reports when a newer one exists, and an account without access to it gets HTTP 400 'model is not supported'."
+    },
+    "free": {
+      "display": "Free model via OpenCode",
+      "provider": "varies",
+      "family": "varies",
+      "billing": "opencode-free",
+      "quota_scope": "account",
+      "aliases": [
+        "free",
+        "free model",
+        "opencode"
+      ],
+      "shell": "bash",
+      "cli": "opencode",
+      "argv": [
+        "opencode",
+        "run",
+        "--format",
+        "json",
+        "--agent",
+        "plan",
+        "--model",
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "set_env": {
+        "OPENCODE_CONFIG_CONTENT": "{\"permission\":{\"external_directory\":\"allow\"}}"
+      },
+      "pwd_from_cwd": true,
+      "prompt_mode": "argv",
+      "output_format": "json-stream",
+      "pass_env": [
+        "OPENCODE_CONFIG",
+        "OPENCODE_CONFIG_DIR"
+      ],
+      "cwd": "repo",
+      "read_only": true,
+      "reads": "anywhere",
+      "timeout_s": 900,
+      "probe_argv": [
+        "opencode",
+        "run",
+        "--format",
+        "json",
+        "--agent",
+        "plan",
+        "--model",
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "measured_on": "2026-12-10",
+      "note": "Named-only: never in a default roster, tier or fallback list. OpenCode's free models change often and are rate-limited per network. --agent plan is OpenCode's read-only agent; external_directory=allow lets it read the brief, which consult writes outside --repo. OpenCode takes its folder from $PWD, so consult sets it. The provider is 'varies' and the seat earns no independence slot unless the answering model is observed in its output."
+    }
+  }
+}

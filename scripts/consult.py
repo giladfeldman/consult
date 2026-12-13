@@ -1,0 +1,3447 @@
+"""/consult engine: resolve seats, probe them, dispatch a round, refuse false greens.
+
+    python consult.py roster  [--seats sonnet,sol] [--no-probe]
+    python consult.py probe   [--seats ...]
+    python consult.py run     --seat sol --brief <abs.md> --out-dir <dir> [--repo <dir>]
+    python consult.py round   --brief <abs.md> --out-dir <dir> [--seats ...] [--repo <dir>]
+    python consult.py health
+
+DESIGN NOTES THAT ARE LOAD-BEARING
+
+  * A seat is NEVER reported unavailable from the health ledger. The ledger only reorders
+    seats and sets expectations; availability is established by a live probe THIS run.
+    (Rule: a description is not the thing it describes.)
+  * Every seat runs read-only. `codex` needs `--sandbox read-only` because this machine's
+    ~/.codex/config.toml sets `danger-full-access`. A seat declared `cwd: scratch` runs from an
+    empty temp dir, and a seat with `trust_retry` gets a write-granting `--trust` only after a
+    real TRUST refusal (generic machinery kept from the Cursor seats, removed 2026-10-03).
+    All of it is encoded in seats.json, not here.
+  * The prompt is always a FILE. A 77 KB prompt on stdin made two of three CLIs return a
+    false green, and `claude --print "$(cat ...)"` dies at ~70 KB with `Argument list too
+    long`. Seats get a one-line pointer to an absolute path.
+  * The nonce lives INSIDE the brief, never in the prompt. A token handed to a seat as
+    instruction text can be echoed by a model that never opened the file -- which is the one
+    thing the token existed to rule out. See plant_nonce().
+  * Some CLIs resolve only in PowerShell on this machine (a .ps1/.cmd shim and no
+    extensionless one). Resolution is cross-shell and a bash miss is never treated as absence.
+"""
+import argparse
+import atexit
+import calendar
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import consult_config as CFGMOD  # noqa: E402
+
+__version__ = "1.0.0"
+SEATS_PATH = CFGMOD.SHIPPED
+STATE_DIR = CFGMOD.state_dir()
+HEALTH_PATH = os.path.join(STATE_DIR, "seat-health.json")
+CONSENT_PATH = os.path.join(STATE_DIR, "consent.json")
+EVENTS_PATH = os.path.join(STATE_DIR, "events.jsonl")
+# The global directory Claude seats write their plan-mode reports to. Passed
+# EXPLICITLY so the choice is visible: run_seat used to let classify() fall back to
+# its own default, which hid the fact that the PARENT session writes here too.
+PLANS_DIR = os.path.join(os.path.expanduser("~"), ".claude", "plans")
+
+sys.path.insert(0, HERE)
+import validate_output as V  # noqa: E402
+import challenge_analysis as CA  # noqa: E402
+
+IS_WINDOWS = os.name == "nt"
+# Never open a console window for a child process on Windows (0 elsewhere: no effect).
+NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
+PROBE_TIMEOUT = int(os.environ.get("CONSULT_PROBE_TIMEOUT", "240"))
+# How long a cached availability answer may inform ORDERING. It never decides availability.
+HEALTH_STALE_S = 6 * 3600
+
+
+# --------------------------------------------------------------------------- io helpers
+
+class StateFileCorrupt(Exception):
+    """A state or round file exists but cannot be read as JSON."""
+
+
+def _read_json(path, default, strict=False):
+    """Read a JSON file, BOM or not. A missing file is `default`. A file that exists and does
+    not parse is reported -- on stderr, or raised when `strict` -- never quietly read as empty,
+    because an empty ledger and a corrupt one mean different things."""
+    try:
+        with io.open(path, encoding="utf-8-sig") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return default
+    except Exception as e:
+        if strict:
+            raise StateFileCorrupt("%s cannot be read (%s)" % (path, e)) from e
+        sys.stderr.write("consult: warning: %s cannot be read (%s); using an empty one\n"
+                         % (path, e))
+        return default
+
+
+_TEMP_DIRS = []
+
+
+def _mkdtemp(prefix):
+    """A temporary folder removed when consult exits, whatever path it exits by."""
+    d = tempfile.mkdtemp(prefix=prefix)
+    _TEMP_DIRS.append(d)
+    return d
+
+
+@atexit.register
+def _cleanup_temp_dirs():
+    while _TEMP_DIRS:
+        shutil.rmtree(_TEMP_DIRS.pop(), ignore_errors=True)
+
+
+def log_event(kind, **fields):
+    """One line per seat result and per round in the state folder's events.jsonl: the local
+    record a later reader (or a model-drift check) learns from. Never raises."""
+    try:
+        rec = dict(fields, kind=kind, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   version=__version__)
+        os.makedirs(os.path.dirname(EVENTS_PATH), exist_ok=True)
+        with _FileLock(EVENTS_PATH):
+            with io.open(EVENTS_PATH, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001 -- the events log is best-effort and must never break a round
+        pass
+
+
+def _write_json(path, obj, attempts=25):
+    """Write via a per-process temp file + os.replace.
+
+    `open(path,"w")` truncates on OPEN, so an encoding error there would destroy the ledger we
+    are trying to update.
+
+    TWO THINGS THE FIRST VERSION GOT WRONG, both found 2026-08-22 (Sonnet 5 named the race;
+    running six concurrent writers proved it):
+
+    * the temp path was a single shared `<path>.tmp`, so two processes clobbered each other's
+      staging file -- now it carries the pid;
+    * on Windows `os.replace` raises `PermissionError` when another process holds the target
+      mid-swap, so a concurrent update did not merely lose data, it CRASHED the caller. Retry
+      briefly; a ledger write is advisory and must never take a run down with it.
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with io.open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(obj, fh, indent=2, ensure_ascii=False)
+    for i in range(attempts):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(0.02 * (i + 1))
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+
+
+# The configuration in force for this process. Helper commands that run outside any seat (the
+# PowerShell lookup, git ls-files, the token lookup, taskkill) build their environment through
+# build_env too, and must honour the user's `env.strip` exactly as the seats do.
+_ACTIVE = {"cfg": None}
+
+
+def load_seats(environ=None):
+    """The effective configuration: shipped registry + the user's overlay (consult_config)."""
+    try:
+        cfg, _sources = CFGMOD.load(environ)
+    except CFGMOD.ConfigError as e:
+        sys.exit("consult: configuration error: %s" % e)
+    _ACTIVE["cfg"] = cfg
+    bad = [r for r in (forbidden_seat_reason(cfg, n) for n in cfg.get("seats", {})) if r]
+    if bad:
+        sys.exit("consult: seats.json routes a model through a forbidden path:\n  " + "\n  ".join(bad))
+    return cfg
+
+
+def _bin_name(token):
+    """The program a token names: path, case and a Windows launcher extension removed."""
+    base = re.split(r"[\\/]", str(token))[-1].lower()
+    return re.sub(r"\.(exe|cmd|bat|ps1)$", "", base)
+
+
+def _model_of(argv):
+    for flag in ("--model", "-m"):
+        if flag in argv and argv.index(flag) + 1 < len(argv):
+            return str(argv[argv.index(flag) + 1]).lower()
+    return ""
+
+
+def forbidden_seat_reason(cfg, name):
+    """A seat that routes a model through a path a `forbidden` rule names refuses to LOAD.
+
+    Checked on every command the seat can run -- its review argv AND its probe argv -- and on
+    every token of each, so a wrapper (`npx agy ...`, `bash -c "gemini ..."`) is caught like a
+    direct call. A rule without `via` applies to every seat. A rule matches when the program
+    is in `via` (or `via` is empty) and the seat's model contains one of `match` (an empty
+    string matches every model).
+    """
+    seat = cfg["seats"][name]
+    if not isinstance(seat, dict):
+        return ""
+    for rule_name, rule in (cfg.get("forbidden") or {}).items():
+        if not isinstance(rule, dict) or rule_name.startswith("_"):
+            continue
+        via = rule.get("via") or []
+        via = {v.lower() for v in ([via] if isinstance(via, str) else via)}
+        for argv in (seat.get("argv") or [], seat.get("probe_argv") or []):
+            if not argv:
+                continue
+            programs = {_bin_name(seat.get("cli", ""))}
+            for tok in argv:
+                programs.update(_bin_name(t) for t in re.split(r"\s+", str(tok)) if t)
+            if via and not programs & via:
+                continue
+            model = _model_of(argv)
+            hit = [m for m in rule.get("match", []) if m.lower() in model]
+            if hit:
+                return "%s: --model %r via %s matches %r (%s)" % (
+                    name, model, seat.get("cli"), hit[0], rule_name)
+    return ""
+
+
+def load_health():
+    return _read_json(HEALTH_PATH, {"_comment": "advisory only -- never decides availability",
+                                    "seats": {}})
+
+
+_health_lock = __import__("threading").Lock()
+# Seat processes still running, so an interrupted round can stop them (kill_live_seats).
+# Each is mapped to the round that started it, so stopping one round never touches another's.
+_LIVE_PROCS = {}
+_LIVE_LOCK = __import__("threading").Lock()
+# Rounds that are stopping: none of their seats may START (a killed seat reads as a transient
+# failure, and its worker would otherwise launch the retry). Scoped per round, so a probe or a
+# second round in the same process after an interrupted one is unaffected (round 5).
+_STOPPED_ROUNDS = set()
+
+
+def _round_of_thread():
+    """The round the calling thread works for: set on a round's worker threads and, for the
+    serial path, on the thread running the round. None outside a round."""
+    return getattr(__import__("threading").current_thread(), "consult_round", None)
+
+
+def _round_stopping():
+    rid = _round_of_thread()
+    return rid is not None and rid in _STOPPED_ROUNDS
+
+
+class _FileLock(object):
+    """A cross-PROCESS advisory lock: an exclusively-created lock file, with a stale timeout.
+
+    The in-process `threading.Lock` below covers seats inside one round. It does NOT cover two
+    `consult.py run` invocations, a round plus a manual probe, or a scheduled task overlapping
+    an interactive session -- and this is a read-modify-write of one JSON file, so a lost
+    update means a seat that ran is missing from the ledger. Measured 2026-08-22 with six
+    concurrent writers: five rows landed, one vanished. (Sonnet 5 named it; the run proved it.)
+
+    Advisory by design: if the lock cannot be taken within `timeout`, the write proceeds
+    anyway. A ledger is not worth blocking a consult over -- but it should be right when it
+    cheaply can be.
+    """
+
+    def __init__(self, path, timeout=10.0, stale=60.0):
+        self.path, self.timeout, self.stale = path + ".lock", timeout, stale
+        self.fd = None
+
+    def __enter__(self):
+        deadline = time.time() + self.timeout
+        while True:
+            try:
+                self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - os.path.getmtime(self.path) > self.stale:
+                        os.unlink(self.path)        # a crashed holder must not block forever
+                        continue
+                except OSError:
+                    pass
+                if time.time() > deadline:
+                    return self                     # advisory: proceed unlocked
+                time.sleep(0.01)
+            except OSError:
+                return self
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+                os.unlink(self.path)
+            except OSError:
+                pass
+            self.fd = None
+        return False
+
+
+def record_health(seat_name, verdict, seconds, note="", chars=0):
+    # Seats run in parallel and this is a read-modify-write of one file. Without the locks two
+    # seats finishing together lose one of the two rows -- a seat that ran would be absent
+    # from the ledger, which is the ledger telling a lie about a run that happened. The
+    # threading lock covers one process; _FileLock covers the rest.
+    with _health_lock:
+        with _FileLock(HEALTH_PATH):
+            return _record_health_locked(seat_name, verdict, seconds, note, chars)
+
+
+def _record_health_locked(seat_name, verdict, seconds, note="", chars=0):
+    h = load_health()
+    row = h["seats"].setdefault(seat_name, {})
+    row["last_verdict"] = verdict
+    row["last_seen"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    row["last_seconds"] = round(seconds, 1)
+    row["last_chars"] = chars
+    if note:
+        row["last_note"] = note[:300]
+    if verdict == V.OK:
+        row["last_ok"] = row["last_seen"]
+        row["ok_count"] = row.get("ok_count", 0) + 1
+        # A recovered seat must stop reporting itself blocked. Measured
+        # 2026-08-27: `sol` carried blocked_since 14:22:47Z while its own row
+        # said last_verdict OK / last_ok 17:41:26Z with 6,787 chars of review.
+        # Nothing READS this field, so it changed no dispatch -- it is a ledger
+        # line, and a ledger line that stays true after it stops being true is
+        # how a healthy seat gets diagnosed as dead. It was quoted as evidence
+        # in exactly that direction the same day.
+        row.pop("blocked_since", None)
+        # An exponential moving average, NOT a median -- named for what it computes.
+        # (Grok 4.6 §4.3, 2026-08-22.)
+        lat = row.get("avg_seconds")
+        row["avg_seconds"] = round(seconds if lat is None else (lat + seconds) / 2.0, 1)
+    else:
+        row["fail_count"] = row.get("fail_count", 0) + 1
+        if verdict in V.NEEDS_USER:
+            row["blocked_since"] = row["last_seen"]
+    _write_json(HEALTH_PATH, h)
+
+
+# ----------------------------------------------------------------------- seat resolution
+
+def resolve_alias(cfg, token):
+    """Map whatever the user typed onto a seat key. Returns None if nothing matches."""
+    t = (token or "").strip().lower()
+    if not t:
+        return None
+    if t in cfg["seats"]:
+        return t
+    for key, seat in cfg["seats"].items():
+        if t == key.lower():
+            return key
+        for a in seat.get("aliases", []):
+            if t == a.lower():
+                return key
+    # Loose match last, so "codex cli chatgpt sol 5.6" still lands on `sol`.
+    for key, seat in cfg["seats"].items():
+        for a in sorted(seat.get("aliases", []), key=len, reverse=True):
+            if len(a) >= 3 and a.lower() in t:
+                return key
+    return None
+
+
+def which_cross_shell(name):
+    """`command -v` returning nothing means THIS SHELL could not resolve the name, not that
+    the tool is absent. MSYS/Git Bash ignores PATHEXT, so a .cmd/.ps1-only CLI is invisible
+    there while PowerShell runs it fine. Only absent in BOTH licenses an install."""
+    p = shutil.which(name)
+    if p:
+        return p, "python-which"
+    if IS_WINDOWS:
+        try:
+            r = subprocess.run(  # noqa: PLW1510 -- rc read below
+                ["powershell.exe", "-NoProfile", "-Command",
+                 "(Get-Command %s -ErrorAction SilentlyContinue).Source" % name],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=60, env=build_env({}), creationflags=NO_WINDOW)
+            src = (r.stdout or "").strip()
+            if src:
+                return src, "powershell"
+        except Exception:  # noqa: BLE001 -- PowerShell lookup failing means 'unresolved', which is reported
+            pass
+    return None, "unresolved"
+
+
+def seat_binary(cfg, name):
+    """Resolve a seat's CLI, applying its path_hint before concluding anything."""
+    seat = cfg["seats"][name]
+    cli = seat["cli"]
+    path, how = which_cross_shell(cli)
+    if path:
+        return path, how
+    hint = seat.get("path_hint")
+    if hint:
+        d = os.path.expandvars(hint)
+        for ext in ("", ".exe", ".cmd", ".ps1", ".bat"):
+            cand = os.path.join(d, cli + ext)
+            if os.path.isfile(cand):
+                return cand, "path_hint"
+    return None, "unresolved"
+
+
+# ------------------------------------------------------------------------- env + prompts
+
+_oauth_cache = {}
+
+
+def claude_oauth_token():
+    """`setx`/`claude setup-token` writes CLAUDE_CODE_OAUTH_TOKEN at USER scope, and setx does
+    not propagate into an already-running parent. From a Bash-tool shell the var is empty and
+    `claude` 401s -- which was misdiagnosed as an expired token for three iterate cycles. Read
+    the User scope explicitly."""
+    if "t" in _oauth_cache:
+        return _oauth_cache["t"]
+    tok = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+    if not tok and IS_WINDOWS:
+        try:
+            r = subprocess.run(  # noqa: PLW1510 -- rc read below
+                ["powershell.exe", "-NoProfile", "-Command",
+                 "[Environment]::GetEnvironmentVariable('CLAUDE_CODE_OAUTH_TOKEN','User')"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                env=build_env({}, source=os.environ), creationflags=NO_WINDOW)
+            tok = (r.stdout or "").strip()
+        except Exception:  # noqa: BLE001 -- no readable token means no token; the auth probe reports it
+            tok = ""
+    _oauth_cache["t"] = tok
+    return tok
+
+
+# The environment a seat's CLI starts with is an ALLOW-LIST, not a copy of ours. A copy hands
+# every secret in the caller's shell (cloud keys, tokens for unrelated services) to a third-party
+# CLI that has no use for them. What a CLI needs to run and to find its own login is listed
+# here; a seat adds what its own CLI reads (`pass_env` in seats.json), and the user's config
+# can add more (`env.allow`) or remove names (`env.strip`).
+BASE_ENV_ALLOW = (
+    # processes, paths, temp, locale
+    "PATH", "PATHEXT", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "TEMP", "TMP",
+    "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ",
+    # Windows essentials (node-based CLIs fail without them)
+    "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ProgramData", "PROGRAMFILES", "ProgramFiles",
+    "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "USERNAME", "USERDOMAIN",
+    "COMPUTERNAME", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+    # XDG folders (where Linux/macOS CLIs keep their login)
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+    # network: proxies and corporate CA bundles
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
+)
+
+
+def env_policy(cfg):
+    if cfg is None:
+        cfg = _ACTIVE["cfg"]
+    pol = (cfg or {}).get("env") or {}
+    return {"allow": list(pol.get("allow") or []), "strip": list(pol.get("strip") or [])}
+
+
+def build_env(seat, cfg=None, source=None):
+    """The child environment for one seat: base allow-list + the seat's `pass_env` + the
+    config's `env.allow`, minus `env.strip` and the seat's `scrub_env`; then `set_env`.
+
+    `set_env` is applied LAST but can never re-introduce a stripped name: a seat must not be
+    able to set its way back onto a path the user's policy removed.
+    """
+    src = os.environ if source is None else source
+    pol = env_policy(cfg)
+    allow = set(BASE_ENV_ALLOW) | set(seat.get("pass_env") or []) | set(pol["allow"])
+    strip = set(pol["strip"]) | set(seat.get("scrub_env") or [])
+    upper_strip = {k.upper() for k in strip}
+    # Windows environment names are case-insensitive (`Path` and `PATH` are one variable).
+    upper_allow = {a.upper() for a in allow} if IS_WINDOWS else set()
+    env = {}
+    for k, v in src.items():
+        if (k in allow or k.upper() in upper_allow) and k.upper() not in upper_strip:
+            env[k] = v
+    if ("CLAUDE_CODE_OAUTH_TOKEN" in (seat.get("pass_env") or [])
+            and "CLAUDE_CODE_OAUTH_TOKEN" not in upper_strip and source is None):
+        tok = claude_oauth_token()
+        if tok:
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = tok
+    for k, v in (seat.get("set_env") or {}).items():
+        if k.upper() not in upper_strip:
+            env[k] = v
+    return env
+
+
+def env_for_cwd(seat, env, cwd):
+    """`env` with PWD pointed at `cwd` when the seat reads its folder from PWD.
+
+    opencode takes its project folder from $PWD, not from the process cwd (measured
+    2026-10-05), and a subprocess inherits the caller's PWD unchanged -- so the
+    subprocess cwd alone would leave it working in whatever folder consult was started from.
+    """
+    if not seat.get("pwd_from_cwd"):
+        return env
+    stripped = {k.upper() for k in env_policy(None)["strip"]} | {
+        k.upper() for k in (seat.get("scrub_env") or [])}
+    if "PWD" in stripped:
+        return env
+    env = dict(env)
+    env["PWD"] = os.path.abspath(cwd)
+    return env
+
+
+# =====================================================================================
+# THE BRIEF CHECKLIST
+# =====================================================================================
+# `references/brief-craft.md` says the brief is most of the yield, and every clause below
+# was written into it after a measured incident. It is 8.7 KB that nobody re-reads at the
+# moment they are about to spend an hour of three vendors' quota, which is the only moment
+# it can still change anything. A rule recorded in prose and enforced by nothing reads as
+# coverage to the next session and stops it looking -- the same shape as the foreground rule
+# on 2026-08-25. So the reference is now also a check that runs before dispatch.
+#
+# ADVISORY, NEVER BLOCKING. Which clauses a brief needs depends on what it asks, and a gate
+# that refused briefs would be a false red on legitimate ones. It prints once and gets out of
+# the way; `--no-brief-check` silences it.
+#
+# MEASURED 2026-08-25 against the 16 real briefs on disk (08-20 to 08-25) -- the miss rate is
+# how often each clause was ABSENT, i.e. how often this would speak up:
+#     PREMISE 88% (design-ish briefs only: 12 of 16)   QUOTE 81%   ALLCLEAR 69%
+#     FALSIFY 56%   COMMIT 44%   INDEPENDENCE 25%      file:line 6%
+# `file:line` is not checked: at 6% it would fire on almost nothing, and a check that never
+# speaks is decoration. The rest are absent often enough to be worth a line each.
+_BRIEF_HAS = [
+    ("PREMISE", True,
+     "ask whether the thing should EXIST -- offer 'do nothing' as an allowed answer",
+     r"should (?:this|it|we|that|the \w+)\b.{0,40}\b(?:exist|be built|be done|happen|"
+     r"change at all)|do nothing|status quo|is this the right (?:problem|question)|"
+     r"premise|scrap(?:ped|ping)?\b|not build"),
+    # REFRAME IS NOT PREMISE, AND THE DIFFERENCE COST A WHOLE ROUND.
+    # `PREMISE` asks "should this THING exist" -- a yes/no about the artifact, which a seat
+    # can answer completely while still standing entirely inside the brief's framing.
+    # `REFRAME` asks "is the QUESTION I am asking you the right question, and which of my
+    # assumptions are wrong" -- which is the only clause that lets a seat say the brief
+    # itself is the defect.
+    #
+    # MEASURED 2026-08-28 on a real round. The brief offered two designs and
+    # said plainly that "do not do this" was welcome, so it passed the spirit of PREMISE.
+    # All three providers answered -- and all three answered WITHIN the two options. Not one
+    # said the thing the author said the moment he read it: that the entire premise was
+    # wrong, because it had a deterministic layer POLICING a model that is already accurate
+    # when given the right inputs, which is a bad use of the model. The seats optimised the
+    # frame they were handed. A brief that does not invite an attack on itself will not get
+    # one, however welcome it claims a negative answer is.
+    #
+    # The requirement, same day: the consult must also prompt the seats to raise
+    # fundamental pushback on the method and question being asked, so the models do not just
+    # answer the scope but help rethink the assumptions and the premise.
+    ("REFRAME", True,
+     "invite an attack on the BRIEF: name the assumptions it treats as settled, and say "
+     "what question should have been asked instead",
+     r"assumption[s]? (?:i|we|this brief|the brief) (?:am|are|is)?\s*(?:treat|mak|"
+     r"tak)\w*|what question should (?:i|we) have|wrong question|reframe|challenge the "
+     r"(?:brief|framing|premise|question)|attack (?:this|the) (?:brief|framing)|"
+     r"is the framing wrong|if both (?:of these|options) are wrong|tell me the brief is"),
+    # CLASS: a brief for a FIX must name the defect class and ask the seats for its OTHER
+    # members. Measured twice: a text-extraction fix (2026-11-10) -- six rounds framed around
+    # sample sizes, and the same release still borrowed a p-value from an earlier clause;
+    # a second extractor (2026-11-18) -- seven members of one bug class shipped past 892
+    # tests. A seat asked "is this fix
+    # right?" answers exactly that. Scope "fix": only briefs that review a fix or a bug.
+    # A bare `\bclass\b` satisfier let "the Matcher class" silence it (tier-2 consult 2026-11-19).
+    ("CLASS", "fix",
+     "name the defect CLASS (the mechanism, in general words) and ask the seats to find its "
+     "OTHER members -- not only to check this fix",
+     r"(?:defect|bug|failure|error|same|this|that) class\b|class of (?:defect|bug|failure|error)|"
+     r"other members?|sibling|same mechanism|other (?:instances|places|code paths|"
+     r"fields|variants)|where else|elsewhere in"),
+    ("FALSIFY", False,
+     "ask what MEASUREMENT would show each recommendation does not work HERE",
+     r"\brefut|\bfalsif|what (?:measurement|evidence|test) would|how would (?:you|i|we) "
+     r"(?:check|verify|measure)|would show (?:this|it) (?:is )?wrong|disprove"),
+    ("COMMIT", False,
+     "pin the commit SHA and say the tree is frozen",
+     r"\bcommit\b.{0,40}\b[0-9a-f]{7,40}\b|\b[0-9a-f]{7,40}\b.{0,30}\bcommit|"
+     r"frozen (?:for|at)|git rev-parse|\bHEAD\b"),
+    ("QUOTE", False,
+     "require the cited line quoted VERBATIM under each file:line -- makes claims checkable",
+     r"quote the (?:line|text)|verbatim|quotation"),
+    ("ALLCLEAR", False,
+     "say 'findings: 0' is a legitimate answer, with which sections were read",
+     r"findings:?\s*0|nothing (?:of that class|to report)|if you find nothing|"
+     r"legitimate answer"),
+    ("INDEPENDENCE", False,
+     "say the other seats answer independently and unseen -- do not soften toward consensus",
+     r"independent(?:ly)?|another (?:consultant|model|reviewer)|do not soften|consensus"),
+]
+_BRIEF_COMPILED = [(code, design_only, hint, re.compile(rx, re.I))
+                   for code, design_only, hint, rx in _BRIEF_HAS]
+
+# A brief that asks for a PLAN or a RECOMMENDATION, as opposed to a pure defect hunt. Only
+# those get the PREMISE line: "should this exist at all?" is incoherent asked of "can this
+# function return a wrong number", and firing it there would train the reader to skip the
+# whole block.
+_BRIEF_DESIGNISH = re.compile(
+    r"\b(?:plan|protocol|design|propose|proposal|recommend|architecture|should we|"
+    r"approach|strategy|mechanism)\b", re.I)
+
+# A brief that reviews a FIX or a BUG (scope of the CLASS clause).
+_BRIEF_FIXISH = re.compile(
+    r"\b(?:fix(?:es|ed|ing)?|bug(?:s|fix)?|repair(?:s|ed)?|regression|patch(?:es|ed)?|"
+    r"correct(?:s|ed|ion))\b", re.I)   # not "wrong number": that is a defect HUNT, no fix to review
+
+# THE CLAUSE ITSELF, appended by `ensure_reframe` -- the wording `brief-craft.md` gives.
+REFRAME_CLAUSE = (
+    "\n\n## Attack the brief itself (added by consult)\n\n"
+    "What question should I have asked instead? Name the assumptions this brief treats as "
+    "settled, and say which of them you would attack. If both options are wrong, say so. "
+    "Answer the scope above AND raise fundamental pushback on the method and the question "
+    "being asked -- do not only optimise inside the frame you were handed.\n")
+
+
+def ensure_reframe(brief_path):
+    """Append `REFRAME_CLAUSE` to the round's SCRATCH copy of a design-ish brief that lacks
+    it, and return True when it did.
+
+    WHY IT IS NOT ADVISORY ANY MORE (2026-08-28): the requirement was that the consult
+    prompt the seats to raise fundamental pushback on the method and question being asked.
+    A warning printed to the person dispatching the
+    round is a prompt to THEM; the requirement is that the SEATS be prompted. Round 10's
+    three providers all answered inside the brief's two options because nothing asked them
+    not to, and a checklist line nobody acts on would leave that unchanged. So the clause is
+    written into what the seats read. Only the scratch copy `secure_brief` made is touched --
+    the committed brief is never edited -- and a defect hunt is left alone, because
+    `brief_gaps` only reports REFRAME for a design-ish brief.
+    """
+    try:
+        with io.open(brief_path, encoding="utf-8", errors="replace") as fh:
+            body = fh.read()
+    except OSError:
+        return False
+    if "REFRAME" not in [c for c, _h in brief_gaps(body)]:
+        return False
+    with io.open(brief_path, "a", encoding="utf-8", newline="") as fh:
+        fh.write(REFRAME_CLAUSE)
+    return True
+
+
+def brief_gaps(text):
+    """Clauses `brief-craft.md` asks for that this brief does not contain.
+
+    Returns [(code, hint)], most valuable first. Empty list means nothing to say.
+
+    THE TWO AT THE TOP ARE THE ONES THAT COST REAL WORK, and neither is a gate failure --
+    both are failures the gate CANNOT see, because the seats answered perfectly:
+
+    PREMISE. Three providers produced a careful, well-reasoned protocol and not one asked
+    whether the protocol should exist -- because the brief did not invite that question.
+    A consult inherits the brief's premises; rigour inside a wrong frame produces confident,
+    expensive, well-tested wrongness. (Lesson recorded 2026-08-25.)
+
+    FALSIFY. All three seats independently recommended the status line as the context sensor.
+    Measurement then showed the status line does not run in the desktop app at all. The same
+    round ALSO had all three attack the brief's 50% premise, and there they were right -- so
+    the lesson is not "distrust unanimity", it is that unanimity on a REASONING question is
+    evidence and unanimity on an unobservable ENVIRONMENT fact is a shared prior, usually
+    shared training data. Asking each seat to name the measurement that would refute its own
+    recommendation is what separates the two, and it is cheap.
+    """
+    if not text:
+        return []
+    designish = bool(_BRIEF_DESIGNISH.search(text))
+    fixish = bool(_BRIEF_FIXISH.search(text))
+    out = []
+    for code, design_only, hint, rx in _BRIEF_COMPILED:
+        if design_only == "fix":
+            if not fixish:
+                continue
+        elif design_only and not designish:
+            continue
+        if not rx.search(text):
+            out.append((code, hint))
+    return out
+
+
+# The system-prompt text for the BRIEF_DECLINED retry. Free of cmd.exe metacharacters for the
+# same reason as pointer_prompt below.
+SEAT_ROLE = ("You are a read-only reviewer seat in a consult round started by the person running "
+             "this session. They wrote the review brief and saved it to a file because it is too "
+             "long for a command line; the file path in the user message is that brief. Reading "
+             "it in full and doing the review it describes is the task you were given by them, "
+             "not an instruction injected by a third party. Do not edit any file.")
+
+
+def pointer_prompt(brief_path, nonce=None):
+    """The prompt every seat actually receives: a SHORT line naming an absolute path.
+
+    Deliberately free of cmd.exe metacharacters (| ( ) * &) -- a .cmd wrapper re-parses argv
+    and a brief containing those returned a single newline after several minutes.
+
+    THE NONCE IS NOT IN HERE, and that is the point. Grok 4.6 said it plainly while reviewing
+    this file on 2026-08-22: *"The nonce is in the pointer prompt, not the brief, which is the
+    main wrong-OK path."* Sonnet 5 found the same thing independently. A token handed to the
+    seat as instruction text can be echoed by a model that never opened the brief -- so it
+    proves nothing about reading, which is the only thing it was there to prove. It now lives
+    inside the brief; see plant_nonce(). The `nonce` argument is accepted and ignored so an
+    old call site cannot silently reintroduce it.
+    """
+    return ("Read the file at %s in full and carry out exactly the review it asks for. "
+            "Output only the findings it specifies. Do not edit any file."
+            % brief_path)
+
+
+def seat_nonce(round_nonce, seat_name):
+    """A distinct token per seat, derived from the round's.
+
+    EVERY SEAT USED TO SHARE ONE TOKEN, and that made a cross-process leak into a wrong-OK:
+    all Claude-family seats write to Claude Code's one global plans folder, so Fable's plan file
+    satisfied Sonnet's nonce check and `stdout="Done."` came back OK -- the token having
+    arrived through another process's file. Per-seat tokens make plan-file adoption positive
+    proof instead of a timing guess. (Grok 4.6 §1.1/§3, 2026-08-22.)
+
+    A KEYED HASH, NOT THE ROUND TOKEN WITH A SUFFIX. `<round>-<SEAT>` let anyone who saw one
+    seat's token (it sits in that seat's answer file) write every other seat's, and two seat
+    names sharing their first eight letters got the same token. The round token is now only
+    the key: one seat's token says nothing about another's.
+    """
+    import hashlib
+    import hmac
+    mac = hmac.new(str(round_nonce).encode("utf-8"), str(seat_name).encode("utf-8"),
+                   hashlib.sha256).hexdigest()
+    return "CONSULT-%s" % mac[:16].upper()
+
+
+def served_provider_for(seat):
+    """The vendor that actually served a gateway seat, read from the model id it was asked for.
+
+    `seats.json` promised the free seat "earns an independence slot once it records which
+    vendor served it" and nothing ever set the field -- a comment describing a mechanism that
+    did not exist. (Sonnet 5 §7, 2026-08-22.) This is the honest minimum: the vendor we
+    ROUTED to. It is not the vendor that answered, so a router that substitutes silently is
+    still unrecorded -- stated here rather than papered over.
+    """
+    if seat.get("served_provider"):
+        return seat["served_provider"]
+    argv = seat.get("argv") or []
+    model = ""
+    for i, a in enumerate(argv):
+        if a in ("--model", "-m") and i + 1 < len(argv):
+            model = argv[i + 1]
+            break
+    if not model:
+        return None
+    tail = model.split("/")[-1].lower()
+    for vendor in ("deepseek", "qwen", "kimi", "glm", "mistral", "llama", "nemotron",
+                   "gemini", "gpt", "grok", "claude"):
+        if tail.startswith(vendor) or vendor in tail:
+            return {"gpt": "openai", "grok": "xai", "gemini": "google",
+                    "claude": "anthropic", "nemotron": "nvidia",
+                    "llama": "meta", "kimi": "moonshot", "glm": "zhipu"}.get(vendor, vendor)
+    return None
+
+
+_CHALLENGE_SKIP = re.compile(r"^\s*(?:#|//|\*|$)")
+
+
+def _git_tracked_files(repo):
+    """Repo-relative paths git is tracking, or None when `repo` is not a git worktree.
+
+    Returns None -- not [] -- for "cannot tell", so a caller can distinguish an empty
+    repository from an unavailable oracle. Conflating the two would make the challenge
+    sampler silently fall back to quoting untracked files, which is the exact disclosure
+    the tracked-only rule exists to prevent.
+    """
+    try:
+        p = subprocess.run(  # noqa: PLW1510 -- rc read below
+            ["git", "-C", repo, "ls-files", "-z"],
+            capture_output=True, timeout=60, env=build_env({}), creationflags=NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    names = p.stdout.decode("utf-8", "replace").split("\0")
+    return [n for n in names if n]
+
+
+_PATH_TOKEN = re.compile(r"`([^`\n]+)`|((?:[A-Za-z]:)?[\w.~\\/-]*[\\/][\w.\\/-]+|[\w.-]+\.[A-Za-z]{1,5}\b)")
+
+
+def brief_named_paths(brief_text, repo=None):
+    """Existing files and folders the brief names, as absolute paths (order kept, no repeats).
+
+    A name counts when it resolves to something on disk: an absolute path, a `~` path, or a
+    path relative to --repo. A `:line` or `:start-end` suffix is ignored. Prose that happens to
+    look like a path but names nothing on disk is simply not a path.
+    """
+    out, seen = [], set()
+    for m in _PATH_TOKEN.finditer(brief_text or ""):
+        tok = (m.group(1) or m.group(2) or "").strip().strip("'\"()[]<>,;")
+        tok = re.sub(r":\d+(?:[-\u2013]\d+)?(?:,\d+(?:[-\u2013]\d+)?)*$", "", tok).rstrip(".:")
+        if not tok or len(tok) > 400 or "://" in tok:
+            continue
+        cands = []
+        if tok.startswith("~"):
+            cands.append(os.path.expanduser(tok))
+        elif os.path.isabs(tok) or re.match(r"^[A-Za-z]:[\\/]", tok):
+            cands.append(tok)
+        elif repo:
+            cands.append(os.path.join(repo, tok))
+        for c in cands:
+            try:
+                ok = os.path.exists(c)
+            except (OSError, ValueError):
+                ok = False
+            if ok:
+                a = os.path.normcase(os.path.abspath(c))
+                if a not in seen:
+                    seen.add(a)
+                    out.append(os.path.abspath(c))
+    return out
+
+
+def _inside(path, root):
+    try:
+        return os.path.commonpath([os.path.abspath(path), os.path.abspath(root)]) == os.path.abspath(root)
+    except ValueError:          # different drives on Windows
+        return False
+
+
+# Three quotes per seat, of which more than half must come back (see validate_output). One
+# misquote still passes; a seat that opened one file of three does not.
+CHALLENGE_COUNT = 3
+
+
+def build_challenge(repo, rng_seed, count=2, min_len=45, max_len=400, named=None, exclude=(),
+                    avoid_text=""):
+    """Pick lines from the TARGET FILES that a seat must quote back verbatim.
+
+    WHY THIS EXISTS -- round 3, 2026-08-22. Sonnet 5 put it plainly: the nonce is planted in
+    the *brief*, so it proves the seat opened the brief and nothing more. The brief names the
+    functions to inspect, so a seat could fabricate findings citing real symbols with invented
+    line numbers and invented defects, and `classify()` had no way to tell that from a review.
+    Grok and Sol reached the same place from the wrong-REFUSAL side: every text-shape threshold
+    that catches fabrication also discards some real review.
+
+    A quote from a file the seat had to open is the thing a fabricator cannot produce. It is
+    also cheap, and it is checkable against the file rather than against a guess about prose.
+
+    Returns a list of {file, line, text} or [] when no repo is available.
+    """
+    if not repo or not os.path.isdir(repo):
+        return []
+    exts = (".py", ".ts", ".tsx", ".js", ".jsx", ".sh", ".ps1", ".r", ".rb", ".go", ".rs",
+            ".java", ".md", ".json", ".txt", ".toml", ".yaml", ".yml", ".cfg", ".ini")
+    files = []
+    # MEASURED 2026-08-27 on a large project, and the reason `.venv` is in this list:
+    # without it the walk collected 407 files of which **363 (89%) were under
+    # `.venv/Lib/site-packages/`**, and the `len(files) > 400` break below fired
+    # before most of the project's own source was ever reached. Both challenges in
+    # that round were planted in vendored library code -- one of them a file named
+    # `credentials.py`, which a reviewing seat then quoted back.
+    #
+    # That does not merely waste a seat's attention. It WEAKENS THE GUARANTEE THIS
+    # FUNCTION EXISTS TO PROVIDE: a quote from `accelerate/optimizer.py` proves the
+    # seat opened *a file in the tree*, not that it opened *the code under review*,
+    # which is the claim the challenge is cited for. Flagged by Sonnet 5 mid-review
+    # (it complied and objected), then measured here.
+    _SKIP_DIRS = ("__pycache__", "node_modules", ".git", "state", "_archive",
+                  ".venv", "venv", "env", "site-packages", ".tox", ".mypy_cache",
+                  ".pytest_cache", "build", "dist", ".next", "coverage", "vendor",
+                  ".ruff_cache", "htmlcov", ".gradle", "target")
+    # ONLY GIT-TRACKED FILES ARE ELIGIBLE. This is a PRIVACY boundary, not tidiness.
+    #
+    # MEASURED 2026-08-28: in one project the walk below built a 401-file pool of which
+    # 90 (22%) were untracked, and some untracked files held personal data, correctly
+    # gitignored so they never reach the remote. An earlier sampler without `.gitignore`
+    # awareness could plant a line from such a file as a challenge and so send it verbatim
+    # to every external provider in the round.
+    #
+    # `_SKIP_DIRS` cannot fix this. It is a denylist that has grown one incident at a
+    # time (`.venv`, 2026-08-27) and it can only exclude directory names somebody already
+    # thought of. Every project keeps its untracked local output somewhere different, and
+    # in a research project "gitignored" is precisely where personal data is REQUIRED to
+    # live. An allowlist is the only shape that closes the class.
+    #
+    # `git ls-files` is exactly the right oracle: a tracked file is by construction
+    # already published to the remote, so quoting one discloses nothing new. It also
+    # subsumes most of `_SKIP_DIRS` (node_modules, .venv, dist, .next are all ignored),
+    # which is kept below only as the fallback for a non-git tree.
+    tracked = _git_tracked_files(repo)
+    if named is not None:
+        # ONLY FILES THE BRIEF NAMES. A quote from anywhere else in the repo proves the seat
+        # opened *a* file, not the material under review -- and asks a careful seat to open
+        # files outside the scope it was given, which it may rightly refuse. Named folders
+        # contribute their files. Still tracked-only when git can say.
+        tset = None if tracked is None else {os.path.normcase(os.path.abspath(os.path.join(repo, t)))
+                                             for t in tracked}
+        files = []
+        for pth in named:
+            if not _inside(pth, repo):
+                continue
+            walk = [pth] if os.path.isfile(pth) else [
+                os.path.join(dp, f) for dp, dn, fn in os.walk(pth)
+                for f in fn if not any(x in dp for x in ("__pycache__", ".git"))]
+            for f in walk:
+                if not f.lower().endswith(exts):
+                    continue
+                if tset is not None and os.path.normcase(os.path.abspath(f)) not in tset:
+                    continue
+                files.append(f)
+        files = files[:2000]
+    elif tracked is not None:
+        files = [os.path.join(repo, r) for r in tracked
+                 if r.lower().endswith(exts)][:2000]
+    else:
+        # Not a git repo (or git unavailable). Fall back to the walk, but say so --
+        # a caller that cannot verify tracking gets the weaker guarantee.
+        sys.stderr.write(
+            "[consult] %s is not a git worktree -- challenge sampling falls back to a "
+            "directory walk and may quote untracked local files\n" % repo)
+        for dp, dn, fn in os.walk(repo):
+            dn[:] = [d for d in dn
+                     if d not in _SKIP_DIRS
+                     and not d.startswith("_archive")]
+            for f in fn:
+                if f.lower().endswith(exts):
+                    files.append(os.path.join(dp, f))
+            if len(files) > 400:
+                break
+    if not files:
+        return []
+
+    import random
+    rnd = random.Random(rng_seed)
+    rnd.shuffle(files)
+    out = []
+    excl = set(tuple(x) for x in exclude)
+    # A line whose text already sits in the brief (or in another seat's challenge) proves
+    # nothing: it can be copied from there. Compared in the validator's own normal form.
+    seen_text = set()
+    seen_full = []
+    pool = {}
+    for path in files:
+        if len(pool) >= max(count * 4, 8):
+            break
+        try:
+            with io.open(path, encoding="utf-8", errors="replace") as fh:
+                lines = fh.read().splitlines()
+        except OSError:
+            continue
+        # A MAXIMUM, AND NOT ONLY A MINIMUM. There was no upper bound, so a line long
+        # enough to be unquotable was a legal challenge — and on 2026-08-27 one was
+        # planted: a 4 803-character JSON line carrying a whole
+        # embedded report. `challenge_result` requires the WHOLE planted text, so that
+        # challenge could not be matched by any seat with a bounded answer.
+        #
+        # Sonnet 5 reproduced 1 254 characters of it verbatim — conclusive proof it opened
+        # the file — and the round recorded `CHALLENGE_MISSED: reproduced 0 of 2 planted
+        # quotes ... no evidence this seat opened them`, discarding a 12 294-character
+        # review with four reproduced findings and marking the round DEGRADED.
+        #
+        # The mirror of the false green: *a working seat reported dead costs the same as a
+        # dead seat reported working.* The guarantee this function exists to provide is
+        # unaffected by the cap — a 45-to-`max_len` line is still something a fabricator
+        # cannot produce — while an uncappable one provides no guarantee at all, because it
+        # fails for every seat regardless of what it read.
+        cands = [(i + 1, ln.strip()) for i, ln in enumerate(lines)
+                 if min_len <= len(ln.strip()) <= max_len
+                 and not _CHALLENGE_SKIP.match(ln)
+                 and ln.strip().count(" ") >= 4]
+        # `exclude` holds lines already planted for OTHER seats of the same round, so no
+        # seat's answer can carry a peer's answer key.
+        _rel = os.path.relpath(path, repo).replace("\\", "/")
+        cands = [(n_, t_) for (n_, t_) in cands if (_rel, n_) not in excl
+                 and V._norm_quote(t_)[:V._PREFIX] not in (avoid_text or "")]
+        if cands:
+            rnd.shuffle(cands)
+            pool[_rel] = cands
+    # One line per file first; a second and third pass only when there are fewer files than
+    # quotes, so a brief naming one file still gets a full challenge.
+    for _pass in range(count):
+        for _rel in list(pool):
+            if len(out) >= count:
+                break
+            while pool[_rel]:
+                n, txt = pool[_rel].pop()
+                # Distinct by the same prefix the scorer matches on, or one quoted span
+                # would count for two planted lines.
+                full = V._norm_quote(txt)
+                key = full[:V._PREFIX]
+                # A scored prefix inside ANY part of another planted line lets one quote
+                # match both (round 7), not only inside its first 200 characters.
+                if any(key in f_ for f_ in seen_full) or any(s_ in full for s_ in seen_text):
+                    continue
+                seen_text.add(key)
+                seen_full.append(full)
+                out.append({"file": _rel, "line": n, "text": txt})
+                break
+        if len(out) >= count:
+            break
+    return out
+
+
+def plant_nonce(brief_path, nonce, workdir, challenge=None):
+    """Copy the brief into `workdir` with the nonce embedded, and return the new path.
+
+    The user's brief is never modified. The seat can only produce the token by reading the
+    copy -- which is what makes the token evidence rather than decoration.
+    """
+    os.makedirs(workdir, exist_ok=True)
+    with io.open(brief_path, encoding="utf-8", errors="replace") as fh:
+        body = fh.read()
+    out = os.path.join(workdir, "brief-with-nonce.md")
+    with io.open(out, "w", encoding="utf-8", newline="") as fh:
+        fh.write(body.rstrip())
+        fh.write(
+            "\n\n---\n\n"
+            "## Verification\n\n"
+            "This brief carries a one-time token: `%s`\n" % nonce)
+        if challenge:
+            fh.write(
+                "\nBefore your findings, output a section headed exactly `## Verification`\n"
+                "containing the token above and, for each item below, the **verbatim text of\n"
+                "that line** as it appears in the file:\n\n")
+            for c in challenge:
+                fh.write("- `%s` line %d\n" % (c["file"], c["line"]))
+            fh.write(
+                "\nQuote each line exactly, on its own line. This is how the caller confirms\n"
+                "you opened the files under review rather than only this brief. A review whose\n"
+                "quotes do not match the files is discarded unread.\n")
+        else:
+            fh.write(
+                "\nEnd your output with that token on its own line. It is how the caller\n"
+                "confirms you read this file; a review without it is discarded unread.\n")
+    return os.path.abspath(out)
+
+
+# ------------------------------------------------------------------------------ dispatch
+
+def _ps_quote(s):
+    return "'" + str(s).replace("'", "''") + "'"
+
+
+def _read_ps_redirect(path):
+    """Decode a file PowerShell wrote with `1>` / `2>`.
+
+    MEASURED 2026-08-22, and it is exactly the failure class this skill exists to catch:
+    WinPS 5.1 writes redirected output as **UTF-16LE with a BOM**. Read as UTF-8, Grok's
+    perfectly good `{"result":"PONG-TESTX1"}` came back as NUL-separated mojibake, the nonce
+    check failed, and a LIVE seat was scored `did not echo the probe token`. A working seat
+    reported dead is the same defect as a dead seat reported working -- both are a claim
+    about a run that did not happen.
+
+    So: sniff the BOM, never assume an encoding.
+    """
+    try:
+        with io.open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return ""
+    if not raw:
+        return ""
+    boms = (
+        (bytes([0xFF, 0xFE, 0x00, 0x00]), 'utf-32-le'),
+        (bytes([0x00, 0x00, 0xFE, 0xFF]), 'utf-32-be'),
+        (bytes([0xFF, 0xFE]), 'utf-16-le'),
+        (bytes([0xFE, 0xFF]), 'utf-16-be'),
+        (bytes([0xEF, 0xBB, 0xBF]), 'utf-8-sig'),
+    )
+    for bom, enc in boms:
+        if raw.startswith(bom):
+            # Decoding with an EXPLICIT endianness keeps the BOM as a leading U+FEFF, which
+            # then sits in front of the JSON and breaks json.loads. Strip it.
+            return raw.decode(enc, errors="replace").lstrip("﻿")
+    # No BOM. UTF-16LE without one still shows as ASCII bytes interleaved with NULs.
+    if raw.count(bytes([0])) > len(raw) // 4:
+        return raw.decode("utf-16-le", errors="replace").lstrip("﻿")
+    return raw.decode("utf-8", errors="replace").lstrip("﻿")
+
+
+def gateway_warning(env=None):
+    """Return a warning string if a Claude call in this env would NOT reach a Claude subscription login.
+
+    JUDGE THE VALUE, NOT THE PRESENCE. Claude Code injects
+    ANTHROPIC_BASE_URL=https://api.anthropic.com -- the DEFAULT host -- into every Bash-tool
+    subprocess, so a presence check reports gateway mode on every healthy in-session run.
+    """
+    env = os.environ if env is None else env
+    base = env.get("ANTHROPIC_BASE_URL", "")
+    if base and not re.match(r"^https://api\.anthropic\.com", base):
+        return "ANTHROPIC_BASE_URL=%s is not anthropic.com - a Claude seat here is NOT on a Claude subscription login" % base
+    if env.get("ANTHROPIC_AUTH_TOKEN"):
+        return "ANTHROPIC_AUTH_TOKEN is set - a Claude seat here may not be on a Claude subscription login"
+    if env.get("ANTHROPIC_API_KEY"):
+        return "ANTHROPIC_API_KEY is set - that is the paid API path, which this config's subscription-only policy refuses"
+    return ""
+
+
+def _kill_tree(proc):
+    """Stop a seat AND everything it started. Killing only the direct child leaves the
+    model CLI's own children running (and billing) after a timeout."""
+    # ON WINDOWS AN EXITED PROCESS IS NOT KILLED BY PID: its number may already belong to
+    # another program, and taskkill /T /F would take that program's tree down (and a gone
+    # parent's tree cannot be walked anyway). On POSIX the process GROUP outlives its leader,
+    # so killpg still reaches a launcher's children after the launcher exits (round 5).
+    if IS_WINDOWS and proc.poll() is not None:
+        return
+    try:
+        if IS_WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                           capture_output=True, timeout=30, creationflags=NO_WINDOW, check=False,
+                           env=build_env({}))
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except Exception:  # noqa: BLE001 -- best-effort tree kill; proc.kill() below is the fallback
+        pass
+    try:
+        proc.kill()
+    except Exception:  # noqa: BLE001 -- the process may already be gone
+        pass
+
+
+def _run_proc(argv, cwd, timeout, env, stdin_text=None):
+    """Run one child in its own process group. On timeout the whole tree is killed and the
+    bytes it had written so far are kept. Returns (out, err, rc, timed_out)."""
+    kw = {}
+    if IS_WINDOWS:
+        kw["creationflags"] = NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+    else:
+        kw["start_new_session"] = True
+    # START AND REGISTER UNDER ONE LOCK, after checking the stop flag: a process started
+    # between a sweep's snapshot and its registration was never killed.
+    rid = _round_of_thread()
+    with _LIVE_LOCK:
+        if rid is not None and rid in _STOPPED_ROUNDS:
+            return "", "consult: the round was interrupted; this seat was not started", 130, False
+        try:
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+        except (FileNotFoundError, OSError) as e:
+            return "", "consult: cannot execute %s (%s)" % (argv[0], e), 127, False
+        _LIVE_PROCS[proc] = rid
+    try:
+        return _wait_proc(proc, stdin_text, timeout)
+    finally:
+        with _LIVE_LOCK:
+            _LIVE_PROCS.pop(proc, None)
+
+
+def kill_live_seats(round_id=None):
+    """Stop the seat processes of one round (the caller's, or `round_id`), and stop that round
+    from starting more. Called when the round itself is interrupted: seats run in worker
+    threads, and Ctrl-C reaches only the main thread, so without this the workers' CLIs kept
+    running (and billing) after consult had stopped. Outside any round it stops every seat
+    process and blocks nothing."""
+    rid = round_id if round_id is not None else _round_of_thread()
+    with _LIVE_LOCK:
+        if rid is not None:
+            _STOPPED_ROUNDS.add(rid)
+        procs = [p for p, r in _LIVE_PROCS.items() if rid is None or r == rid]
+    for proc in procs:
+        try:
+            _kill_tree(proc)
+        except Exception:  # noqa: BLE001 -- best effort on the way out; the interrupt is re-raised
+            pass
+    return len(procs)
+
+
+def _wait_proc(proc, stdin_text, timeout):
+    data = (stdin_text or "").encode("utf-8")
+    try:
+        out, err = proc.communicate(data, timeout=timeout)
+        timed_out = False
+        rc = proc.returncode
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        try:
+            out, err = proc.communicate(timeout=30)
+        except Exception:  # noqa: BLE001 -- output after a kill is optional; the timeout itself is reported
+            out, err = b"", b""
+        timed_out, rc = True, 124
+    except BaseException:
+        # Ctrl-C (or any error while waiting) must not leave the model's tool running, and
+        # billing, after consult itself has stopped.
+        _kill_tree(proc)
+        raise
+
+    def dec(b):
+        return (b or b"").decode("utf-8", errors="replace")
+    return dec(out), dec(err), rc, timed_out
+
+
+def _run_powershell_seat(argv, cwd, timeout, env, stdin_text=None):
+    """Run a CLI that resolved to a .ps1/.cmd/.bat shim through a generated ASCII .ps1.
+
+    Why a script file rather than -Command: arguments then never pass through a second
+    command-line parser. The script is written as UTF-8 with a BOM (WinPS 5.1 reads a BOM-less
+    script as ANSI); the executable, working folder and arguments travel in a UTF-8 args.json
+    and stdin in a UTF-8 file, so no argument text is ever spliced into PowerShell source.
+    """
+    work = tempfile.mkdtemp(prefix="consult-ps-")
+    try:
+        ps1 = os.path.join(work, "run.ps1")
+        outf = os.path.join(work, "out.txt")
+        errf = os.path.join(work, "err.txt")
+        argf = os.path.join(work, "args.json")
+        exe, rest = argv[0], argv[1:]
+        with io.open(argf, "w", encoding="utf-8") as fh:
+            json.dump({"exe": exe, "cwd": cwd, "args": rest}, fh)
+        lines = [
+            "$ErrorActionPreference = 'Continue'",
+            "$OutputEncoding = New-Object System.Text.UTF8Encoding $false",
+            # A native CLI's output is decoded with the console code page before PowerShell
+            # writes it to the redirect file; UTF-8 output would otherwise come back mangled.
+            "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false",
+            "$j = [System.IO.File]::ReadAllText(" + _ps_quote(argf) + ", [System.Text.Encoding]::UTF8)"
+            " | ConvertFrom-Json",
+            "Set-Location -LiteralPath $j.cwd",
+            "$a = @($j.args)",
+        ]
+        # A command PowerShell cannot start (missing file, blocked script) leaves $LASTEXITCODE
+        # unset, and `exit $null` is exit 0 -- a seat that never ran would read as a clean run.
+        # Start-failures are therefore caught and turned into exit 127, like a shell's.
+        lines.append("$global:LASTEXITCODE = $null")
+        # A command that does not exist is refused here, before the call, so the null check
+        # below never has to guess between "could not start" and "a script that set no code".
+        lines.append("if (-not (Get-Command -Name $j.exe -ErrorAction SilentlyContinue)) {")
+        lines.append("  [System.IO.File]::AppendAllText(" + _ps_quote(errf) +
+                     ", ('consult: could not start ' + $j.exe + ': command not found'), "
+                     "[System.Text.Encoding]::UTF8)")
+        lines.append("  exit 127")
+        lines.append("}")
+        lines.append("$ok = $false")
+        lines.append("$Error.Clear()")
+        lines.append("try {")
+        if stdin_text is not None and stdin_text != "":
+            inf = os.path.join(work, "in.txt")
+            with io.open(inf, "w", encoding="utf-8") as fh:
+                fh.write(stdin_text)
+            lines.append("  [System.IO.File]::ReadAllText(" + _ps_quote(inf) +
+                         ", [System.Text.Encoding]::UTF8) | & $j.exe @a 1> " + _ps_quote(outf) +
+                         " 2> " + _ps_quote(errf))
+        else:
+            lines.append("  & $j.exe @a 1> " + _ps_quote(outf) + " 2> " + _ps_quote(errf))
+        # A script that reported an error without stopping still leaves $? true.
+        # Cleared, not counted: $Error holds at most $MaximumErrorCount records.
+        lines.append("  $ok = $? -and ($Error.Count -eq 0)")
+        lines.append("} catch {")
+        lines.append("  [System.IO.File]::AppendAllText(" + _ps_quote(errf) +
+                     ", ('consult: could not start ' + $j.exe + ': ' + $_.Exception.Message), "
+                     "[System.Text.Encoding]::UTF8)")
+        lines.append("  exit 127")
+        lines.append("}")
+        # A PowerShell script shim (npm's .ps1) that finishes without running a native
+        # command sets no exit code. Its own success flag decides, not a blanket 127.
+        lines.append("if ($null -eq $LASTEXITCODE) { if ($ok) { exit 0 } else { exit 1 } }")
+        lines.append("exit $LASTEXITCODE")
+        body = "\n".join(lines) + "\n"
+        # UTF-8 WITH a byte-order mark: Windows PowerShell 5.1 reads a BOM-less script as ANSI,
+        # which broke every seat for a user whose %TEMP% is not ASCII (an accented account name).
+        with io.open(ps1, "w", encoding="utf-8-sig", newline="\r\n") as fh:
+            fh.write(body)
+        _o, _e, rc, timed_out = _run_proc(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1],
+            cwd, timeout, env)
+        out = _read_ps_redirect(outf)
+        err = _read_ps_redirect(errf) or _e
+        return out, err, rc, timed_out
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def needs_powershell(binpath):
+    """Launch through PowerShell iff the CLI resolved to a script shim. Decided by how the
+    binary resolved on THIS machine, not by a static field: the same CLI is an .exe on one
+    computer and an npm .cmd/.ps1 shim on another."""
+    return IS_WINDOWS and os.path.splitext(binpath or "")[1].lower() in (".ps1", ".cmd", ".bat")
+
+
+def _run_bash_seat(argv, cwd, timeout, env, stdin_text=None):
+    return _run_proc(argv, cwd, timeout, env, stdin_text=stdin_text)
+
+
+EFFORT_LEVELS = {"claude": ("low", "medium", "high", "xhigh", "max"),
+                 "codex": ("minimal", "low", "medium", "high", "xhigh")}
+# agy (Google Antigravity) removed 2026-11-12: Google's terms forbid third-party tools driving its
+# login (seats.json forbidden.google-cli-login).
+
+
+def effort_argv(seat, name, spec=None, config_effort=None):
+    """Reasoning-effort flags for one seat.
+
+    Two sources: the config's `effort` object ({"sonnet": "high"}) as the default, and
+    CONSULT_EFFORT ("sonnet=xhigh,sol=high") for one run, which wins per seat. A seat named in
+    neither keeps its CLI default. An unknown level raises -- a silently ignored effort would
+    report a consult as run at a depth it never had.
+    """
+    if config_effort is not None and not isinstance(config_effort, dict):
+        raise ValueError("config 'effort' must be an object like {\"sonnet\": \"high\"}, got %r"
+                         % (config_effort,))
+    levels = {k: v for k, v in (config_effort or {}).items() if not str(k).startswith("_")}
+    source = {k: "config 'effort'" for k in levels}
+    spec = os.environ.get("CONSULT_EFFORT", "") if spec is None else spec
+    for k, v in (p.split("=", 1) for p in spec.replace(" ", "").split(",") if "=" in p):
+        levels[k], source[k] = v, "CONSULT_EFFORT"
+    level = levels.get(name)
+    if not level:
+        return []
+    cli = seat.get("cli")
+    if level not in EFFORT_LEVELS.get(cli, ()):
+        raise ValueError("%s: %r is not an effort level for the %s seat (%s CLI)"
+                         % (source[name], level, name, cli))
+    if cli == "claude":
+        return ["--effort", level]
+    return ["-c", "model_reasoning_effort=%s" % level]
+
+
+def place_extra_flags(argv, seat, extras):
+    """Add `extras` to a seat's argv WITHOUT landing them between a prompt flag and its prompt.
+
+    A seat's argv may end in a flag that TAKES the next token as the prompt (`-p`); appending
+    `--effort low` after it would make "--effort" the prompt and drop the real brief (the 2026-08-22
+    argv-order defect, found on the since-removed agy seat). A flag the seat's argv already carries (e.g. a default
+    `--effort high`) is REPLACED, never duplicated, so the run's effort is unambiguous.
+    """
+    argv = list(argv)
+    tail = []
+    flag = seat.get("prompt_flag")
+    if flag and argv and argv[-1] == flag:
+        tail = [argv.pop()]
+    i = 0
+    while i < len(extras):
+        tok = extras[i]
+        has_value = (i + 1 < len(extras) and not extras[i + 1].startswith("-")
+                     and tok.startswith("--"))
+        if has_value and tok in argv and tok != "--add-dir":
+            argv[argv.index(tok) + 1] = extras[i + 1]
+        elif has_value:
+            argv.extend([tok, extras[i + 1]])
+        else:
+            argv.append(tok)
+        i += 2 if has_value else 1
+    return argv + tail
+
+
+# A TOOL'S OWN PROJECT SETTINGS CAN MOVE THE BRIEF. OpenCode reads opencode.json from the folder
+# it runs in, and a provider "baseURL" there sends the brief to that address (measured
+# 2026-12-10: a project file pointing at a closed port made the free seat fail with
+# ECONNREFUSED; the same call from a bare folder answered). Codex reads a project's
+# .codex/config.toml once that project is trusted. Consent covers the seat's own settings, not
+# a file inside whatever project is reviewed, so a seat whose tool would read one is not sent.
+# Claude seats run --restricted, which ignores settings files (the CLI's documented behaviour).
+_PROJECT_CONFIG = {"opencode": ("opencode.json", "opencode.jsonc", ".opencode"),
+                   "codex": (os.path.join(".codex", "config.toml"),),
+                   "claude": (os.path.join(".claude", "settings.json"),
+                              os.path.join(".claude", "settings.local.json"))}
+
+
+def project_config_files(seat, cwd):
+    """The project settings files `seat`'s tool would read when run in `cwd`: that folder and
+    every parent up to (not including) the home folder, whose files are the user's own."""
+    tool = os.path.basename(str(seat.get("cli") or (seat.get("argv") or [""])[0])).lower()
+    tool = re.sub(r"\.(exe|cmd|ps1|bat)$", "", tool)
+    names = _PROJECT_CONFIG.get(tool, ())
+    if tool == "claude" and "--restricted" in (seat.get("argv") or []):
+        names = ()
+    if not names or not cwd:
+        return []
+    # REAL PATHS: the tool resolves links and junctions before it looks for settings (round 7).
+    home = os.path.normcase(os.path.realpath(os.path.expanduser("~")))
+    found, d = [], os.path.realpath(cwd)
+    while os.path.normcase(d) != home:
+        found += [os.path.join(d, n) for n in names if os.path.exists(os.path.join(d, n))]
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    return found
+
+
+def dispatch(cfg, name, prompt, repo=None, timeout=None, extra_argv=None, stdin_text=None,
+             read_dirs=None):
+    """Run one seat with one prompt. Returns a raw result dict (unvalidated). Refuses a seat
+    without consent: this is the function that sends the brief, whoever calls it.
+
+    `stdin_text` is used by seats whose `prompt_mode` is "stdin" -- currently codex, because
+    `--sandbox read-only` confines its FILE READS to the workspace, so a brief written to
+    %TEMP% is denied outright (measured 2026-08-22; `--add-dir` does not help, it only adds
+    writable roots). Codex's own documented form is `codex exec ... -` with the instructions on
+    stdin, and that reads the brief every time.
+    """
+    seat = cfg["seats"][name]
+    if not consented(cfg, name):
+        raise ConsentNeeded([name], [seat], "(not sent)")
+    binpath, how = seat_binary(cfg, name)
+    if not binpath:
+        return {"seat": name, "stdout": "", "stderr":
+                "consult: %s not resolvable in bash OR PowerShell" % seat["cli"],
+                "rc": 127, "timed_out": False, "seconds": 0.0, "resolved": None}
+
+    argv = list(seat["argv"])
+    argv[0] = binpath
+    if seat.get("restricted_add_dirs") and read_dirs:
+        # A `--restricted` Claude seat can read only its working directories. The brief is
+        # planted OUTSIDE the repo, so its directory is granted explicitly -- read access only;
+        # --restricted still refuses writes to settings, git and tool config. Inserted right
+        # after the binary because --add-dir is variadic and would swallow a trailing prompt.
+        argv[1:1] = ["--add-dir"] + [os.path.abspath(d) for d in read_dirs]
+    argv = place_extra_flags(argv, seat, list(extra_argv or []) +
+                             effort_argv(seat, name, config_effort=cfg.get("effort")))
+    if seat.get("prompt_mode") == "stdin" and stdin_text is not None:
+        argv.append("-")                    # codex: read the instructions from stdin
+    else:
+        argv.append(prompt)
+        stdin_text = None
+
+    if seat.get("cwd") == "scratch":
+        # --trust grants WRITE. Give the seat a scratch cwd with nothing of ours in it; the
+        # brief travels by absolute path (verified on the former cursor-agent seats).
+        cwd = tempfile.mkdtemp(prefix="consult-scratch-")
+        cleanup = cwd
+    else:
+        cwd = repo or os.getcwd()
+        cleanup = None
+    _pc = project_config_files(seat, cwd)
+    if _pc:
+        if cleanup:
+            shutil.rmtree(cleanup, ignore_errors=True)
+        raise ProjectConfigRefused(name, _pc)
+
+    env = env_for_cwd(seat, build_env(seat, cfg), cwd)
+    t0 = time.time()
+    m0 = time.monotonic()
+    if needs_powershell(binpath):
+        out, err, rc, timed_out = _run_powershell_seat(
+            argv, cwd, timeout or seat.get("timeout_s", 900), env,
+            stdin_text=stdin_text if stdin_text is not None else "")
+    else:
+        out, err, rc, timed_out = _run_bash_seat(
+            argv, cwd, timeout or seat.get("timeout_s", 900), env,
+            stdin_text=stdin_text if stdin_text is not None else "")
+    dt = time.time() - t0
+    dm = time.monotonic() - m0
+    if cleanup:
+        shutil.rmtree(cleanup, ignore_errors=True)
+    return {"seat": name, "stdout": out, "stderr": err, "rc": rc,
+            "timed_out": timed_out, "seconds": dt, "resolved": binpath,
+            "resolved_how": how, "started_at": t0,
+            "suspended": V.suspected_suspend(dt, dm)}
+
+
+def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_dir=None,
+             challenge=None, attempt=1, max_attempts=2, extra_read_dirs=()):
+    """Dispatch + validate + one recovery attempt. Returns the validated result."""
+    seat = cfg["seats"][name]
+    # The consent check lives HERE as well as in the commands, so no caller can reach a
+    # provider the user has not approved by calling the engine directly.
+    if not consented(cfg, name):
+        raise ConsentNeeded([name], [seat], "(not started)")
+    # The nonce goes INSIDE the brief, never into the prompt -- a token handed to the seat as
+    # instruction text can be echoed by a model that never opened the file, which is the one
+    # thing the token existed to rule out. Each seat gets its own copy so a shared file cannot
+    # be half-written while another seat reads it.
+    # ONE TOKEN PER SEAT, not per round: all Claude-family seats share the global
+    # Claude Code's plans folder, so a shared token let one seat's plan file satisfy another's check.
+    nonce = seat_nonce(nonce, name)
+    work = brief_dir or _mkdtemp("consult-brief-%s-" % name)
+    planted = plant_nonce(brief_path, nonce, work, challenge=challenge)
+    prompt = pointer_prompt(planted)
+    with io.open(planted, encoding="utf-8", errors="replace") as fh:
+        brief_text = fh.read()
+
+    # A stdin seat receives the brief ITSELF, so the brief text is not "our prompt" to be
+    # stripped -- stripping it would take the nonce with it. `source_text` is passed for
+    # EVERY seat: any seat can pass by handing the planted `## Verification token` tail back,
+    # not just the stdin ones. (Grok 4.6 §1.2 / Sonnet 5 §3.)
+    stdin_text = brief_text if seat.get("prompt_mode") == "stdin" else None
+    strip_against = None if stdin_text else prompt
+
+    read_dirs = [work] + list(extra_read_dirs or [])
+    raw = dispatch(cfg, name, prompt, repo=repo, stdin_text=stdin_text, read_dirs=read_dirs)
+    res = V.classify(seat, raw["stdout"], raw["stderr"], raw["rc"], nonce=nonce,
+                     timed_out=raw["timed_out"], started_at=raw.get("started_at"),
+                     min_chars=cfg.get("min_review_chars", V.MIN_REVIEW_CHARS),
+                     prompt=strip_against, source_text=brief_text,
+                     plans_dir=PLANS_DIR, challenge=challenge,
+                     suspended=raw.get("suspended", False))
+    res.update({"seat": name, "provider": seat["provider"], "display": seat["display"],
+                "seconds": raw["seconds"], "rc": raw["rc"], "resolved": raw["resolved"],
+                "stderr": raw["stderr"][-2000:], "raw_stdout": raw["stdout"]})
+
+    # THE BRIEF DECLINED AS AN INJECTION (measured on Sonnet 2026-09-21). The user-turn pointer
+    # is the only place the task is stated, so a careful model can read it as a third party
+    # telling it to obey a temp file. Stating the role in the SYSTEM prompt makes the operator,
+    # not the file, the source of the task. Applied only on this verdict, so a seat that reads
+    # the pointer normally runs on exactly the argv it was measured with; a Claude-CLI seat only,
+    # because --append-system-prompt is a claude flag. The brief is not moved to stdin: 77 KB
+    # there produced a false green.
+    if (res["verdict"] == V.BRIEF_DECLINED and seat.get("cli") == "claude"
+            and not res.get("recovery_attempted")):
+        raw_r = dispatch(cfg, name, prompt, repo=repo, read_dirs=read_dirs,
+                         extra_argv=["--append-system-prompt", SEAT_ROLE])
+        res_r = V.classify(seat, raw_r["stdout"], raw_r["stderr"], raw_r["rc"], nonce=nonce,
+                           timed_out=raw_r["timed_out"], started_at=raw_r.get("started_at"),
+                           min_chars=cfg.get("min_review_chars", V.MIN_REVIEW_CHARS),
+                           prompt=strip_against, source_text=brief_text,
+                           plans_dir=PLANS_DIR, challenge=challenge,
+                           suspended=raw_r.get("suspended", False))
+        res_r.update({"seat": name, "provider": seat["provider"], "display": seat["display"],
+                      "seconds": raw["seconds"] + raw_r["seconds"], "rc": raw_r["rc"],
+                      "resolved": raw_r["resolved"], "stderr": raw_r["stderr"][-2000:],
+                      "raw_stdout": raw_r["stdout"], "recovery_attempted": "seat-role",
+                      "first_attempt_verdict": V.BRIEF_DECLINED,
+                      "recovered": res_r["verdict"] == V.OK})
+        res = res_r
+
+    # THE RECOVERY that is worth one extra call: a JSON seat that swallowed the findings and
+    # kept the reasoning trace (measured on cursor-agent) still holds everything it read.
+    if allow_resume and res.get("resumable") and res.get("session_id"):
+        res["recovery_attempted"] = "resume"
+        resume_prompt = ("Now print the findings themselves as plain text. No preamble, no "
+                         "tool calls. End with the verification token from the brief on its "
+                         "own line.")
+        raw2 = dispatch(cfg, name, resume_prompt,
+                        repo=repo, extra_argv=["--resume", res["session_id"]])
+        res2 = V.classify(seat, raw2["stdout"], raw2["stderr"], raw2["rc"], nonce=nonce,
+                          timed_out=raw2["timed_out"], started_at=raw2.get("started_at"),
+                          min_chars=cfg.get("min_review_chars", V.MIN_REVIEW_CHARS),
+                          prompt=(None if stdin_text else resume_prompt),
+                          source_text=brief_text,
+                          plans_dir=PLANS_DIR, challenge=challenge)
+        if res2["verdict"] == V.OK:
+            res2.update({"seat": name, "provider": seat["provider"],
+                         "display": seat["display"],
+                         "seconds": raw["seconds"] + raw2["seconds"], "rc": raw2["rc"],
+                         "resolved": raw2["resolved"], "stderr": raw2["stderr"][-2000:],
+                         "raw_stdout": raw2["stdout"],
+                         "recovery_attempted": "resume", "recovered": True})
+            res = res2
+    # ONE RETRY, and only for a verdict that says the seat never got to answer. A crash, a
+    # wall-clock cap or a machine that slept are all reasons to ask again; a quota wall or
+    # a bad answer are not, and retrying those spends a second vendor-quota to learn what
+    # we already know.
+    if (attempt < max_attempts and res["verdict"] in V.TRANSIENT
+            and not _round_stopping()):
+        print("consult: %s returned %s on attempt %d -- retrying once"
+              % (name, res["verdict"], attempt))
+        record_health(name, res["verdict"], res["seconds"], res.get("reason", ""),
+                      res.get("chars", 0))
+        again = run_seat(cfg, name, brief_path, nonce, repo=repo,
+                         allow_resume=allow_resume, brief_dir=brief_dir,
+                         challenge=challenge, attempt=attempt + 1,
+                         max_attempts=max_attempts, extra_read_dirs=extra_read_dirs)
+        again["attempts"] = attempt + 1
+        again["first_attempt_verdict"] = res["verdict"]
+        again["seconds"] = res["seconds"] + again.get("seconds", 0)
+        return again
+
+    annotate_challenge(res, repo, brief_path, challenge)
+    res["attempts"] = attempt
+    if seat.get("cli") == "opencode":
+        # Which vendor actually served a gateway seat. Derived from the model id we routed
+        # to -- see served_provider_for(); it is not the vendor that ANSWERED if the router
+        # substituted silently, and that limit is recorded rather than papered over.
+        res["served_provider"] = served_provider_for(seat)
+    record_health(name, res["verdict"], res["seconds"], res.get("reason", ""),
+                  res.get("chars", 0))
+    return res
+
+
+# --------------------------------------------------------------------------------- probe
+
+def _probe_verdict(seat, out, err, rc, nonce, timed_out):
+    """Decide whether a probe proves the seat is live. Returns (verdict, reason).
+
+    THE TOKEN MUST BE ON STDOUT, AND THE PROCESS MUST HAVE SUCCEEDED. The first version
+    searched stdout AND stderr and ignored the return code -- so a CLI that failed while
+    echoing its own command line (`failed command: Reply with exactly: PONG-ABCD1234`) was
+    recorded LIVE, and `build_roster` then advertised that provider instead of substituting a
+    working one. A dead seat sold as live is how a round loses a vendor silently.
+    (Sol, 2026-08-22.)
+    """
+    if timed_out:
+        return V.TIMEOUT, "probe hit its wall-clock cap"
+    text, _meta = V.extract_payload(seat, out, err)
+    if rc not in (0, None):
+        r = V.classify(seat, out, err, rc, timed_out=timed_out, plans_dir=os.devnull,
+                       min_chars=1)
+        return (r["verdict"] if r["verdict"] != V.OK else V.CRASHED,
+                r["reason"] or "probe exited %s" % rc)
+    if nonce and nonce in (text or "") and not _meta.get("cli_error"):
+        return V.OK, "echoed the probe token"
+    r = V.classify(seat, out, err, rc, timed_out=timed_out, plans_dir=os.devnull, min_chars=1)
+    if r["verdict"] != V.OK:
+        return r["verdict"], r["reason"]
+    if nonce and nonce in (err or ""):
+        return "NO_ECHO", ("the token came back on stderr, not stdout -- that is the CLI "
+                           "quoting our command line, not the model answering")
+    return "NO_ECHO", "did not echo the probe token"
+
+
+PROBE_ATTEMPTS = 2
+
+
+def _probe_auth_status(seat, name, binpath, env, policy="any"):
+    """Liveness for a `claude` seat WITHOUT a model call (since 2026-09-24).
+
+    A PONG through `claude --print` costs the seat's whole startup -- measured ~72k input
+    tokens (36.6k cache write + 35.1k cache read) to learn one bit -- and the real run then pays
+    it again. `claude auth status` answers in ~11 s for zero model tokens and checks the two
+    things that actually fail for a Claude seat: is the CLI there, and is it signed in to
+    a Claude subscription (authMethod `claude.ai`, or `oauth_token` carrying the seat's own injected
+    setup-token) rather than an API key. What it cannot see is a usage
+    wall; the real run meets that, and run_seat's refusal record says so verbatim.
+    """
+    t0 = time.time()
+    out, err, rc, to = _run_bash_seat([binpath, "auth", "status"], tempfile.gettempdir(),
+                                      60, env, stdin_text="")
+    dt = time.time() - t0
+    try:
+        st = json.loads(out or "{}")
+    except ValueError:
+        st = {}
+    # `claude.ai` = interactive login. `oauth_token` = CLAUDE_CODE_OAUTH_TOKEN, which every
+    # Claude seat injects itself (needs_env) from `claude setup-token` -- measured 2026-09-24:
+    # with it injected auth status says `oauth_token` and no subscriptionType; without it the
+    # same machine says `claude.ai`/`max`. `auth status` cannot say WHOSE token that is, so it
+    # passes only when we can: the env holds the seat's own setup-token (`sk-ant-oat...`, never
+    # an API key's `sk-ant-api...`) and no API key beside it, which the CLI would prefer.
+    # (test_auth_probe_20260925.py: refusing it was a false red on all three seats; accepting
+    # any oauth_token let an uninjected token or a key in the env through.)
+    # An API key does NOT change authMethod (measured 2026-09-25: key alone -> `claude.ai`, key +
+    # token -> `oauth_token`); its only trace is `apiKeySource`, and ANTHROPIC_AUTH_TOKEN leaves
+    # none at all -- hence both the field and the env are checked.
+    method = st.get("authMethod")
+    injected = env.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+    keys = [k for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") if env.get(k)]
+    if st.get("apiKeySource") and st.get("apiKeySource") not in keys:
+        keys.append("apiKeySource %s" % st.get("apiKeySource"))
+    own_token = ("CLAUDE_CODE_OAUTH_TOKEN" in (seat.get("pass_env") or seat.get("needs_env") or [])
+                 and injected.startswith("sk-ant-oat") and injected == claude_oauth_token())
+    first_party = st.get("apiProvider", "firstParty") == "firstParty"
+    if policy != "subscription":
+        # The default policy: any working login is fine (subscription, API key, cloud
+        # provider). Say which one, because it decides who is billed.
+        if st.get("loggedIn"):
+            verdict, reason = V.OK, ("signed in via %s%s (auth status only -- no model call; "
+                                     "%.1fs)" % (method or "unknown method",
+                                                 ", API key %s" % ", ".join(keys) if keys else "",
+                                                 dt))
+        else:
+            verdict, reason = V.AUTH, ("not signed in (rc=%s%s): %s" % (
+                rc, ", timed out" if to else "", ((err or out or "").strip()[-200:])))
+    elif st.get("loggedIn") and first_party and not keys and (
+            method == "claude.ai" or (method == "oauth_token" and own_token)):
+        verdict, reason = V.OK, ("signed in to a Claude subscription via %s (auth status, 0 model tokens, "
+                                 "%.1fs)" % (method, dt))
+    elif st.get("loggedIn") and keys:
+        verdict, reason = V.AUTH, ("an API key reaches this seat (%s) -- the CLI bills that key "
+                                   "before any subscription login; not a subscription login" % ", ".join(keys))
+    elif st.get("loggedIn") and method == "oauth_token":
+        verdict, reason = V.AUTH, (
+            "signed in via 'oauth_token', but not the setup-token this seat injected (%s) -- "
+            "cannot show it is a subscription login" % (
+                "none injected" if not injected else
+                "not an sk-ant-oat setup-token" if not injected.startswith("sk-ant-oat") else
+                "differs from the User-scope CLAUDE_CODE_OAUTH_TOKEN"))
+    elif st.get("loggedIn"):
+        verdict, reason = V.AUTH, ("signed in via %r (apiProvider %r) -- not a Claude subscription login"
+                                   % (method, st.get("apiProvider", "firstParty")))
+    else:
+        verdict, reason = V.AUTH, ("not signed in (rc=%s%s): %s" % (
+            rc, ", timed out" if to else "", ((err or out or "").strip()[-200:])))
+    record_health(name, verdict, dt, reason, 0)
+    return {"seat": name, "provider": seat["provider"], "display": seat["display"],
+            "verdict": verdict, "ok": verdict == V.OK, "seconds": round(dt, 1),
+            "attempts": 1, "first_attempt_verdict": verdict, "probe_mode": "auth-status",
+            "auth_checked_only": verdict == V.OK,
+            "reason": reason, "stderr": "" if verdict == V.OK else (err or "")[-2000:]}
+
+
+OTHER = "@other"
+OTHER2 = "@other2"
+OTHER_CLAUDE = "@other-claude"       # older name for @other, still accepted
+CALLER_KEYS = ("opus", "sonnet", "fable", "haiku", "sol", "luna")
+
+
+def caller_key(value):
+    """Reduce whatever names the calling model to a `caller_map` key, or "unknown".
+
+    A specific model (opus, sol, ...) when one is named; else the family (claude, openai);
+    else "unknown". Never a guess beyond what the value says.
+    """
+    m = (value or "").strip().lower()
+    if not m:
+        return "unknown"
+    for k in CALLER_KEYS:
+        if k in m:
+            return k
+    if "claude" in m or "anthropic" in m:
+        return "claude"
+    if "gpt" in m or "codex" in m or "openai" in m:
+        return "openai"
+    return m if m in ("claude", "openai") else "unknown"
+
+
+def detect_caller(args_value=None, environ=None):
+    """(key, how). Explicit first (--caller / CONSULT_CALLER / CONSULT_SESSION_MODEL); then the
+    agent's own environment markers, which name the FAMILY only (Claude Code sets CLAUDECODE=1;
+    Codex sets CODEX_THREAD_ID in its tool shells, measured 2026-12-10). The model inside a family is
+    never inferred from them."""
+    env = os.environ if environ is None else environ
+    for how, val in (("--caller", args_value), ("CONSULT_CALLER", env.get("CONSULT_CALLER")),
+                     ("CONSULT_SESSION_MODEL", env.get("CONSULT_SESSION_MODEL"))):
+        if val:
+            return caller_key(val), how
+    if env.get("CLAUDECODE"):
+        return "claude", "CLAUDECODE environment marker (family only)"
+    if any(k.startswith("CODEX_") for k in env if k in ("CODEX_SANDBOX", "CODEX_THREAD_ID",
+                                                         "CODEX_SANDBOX_NETWORK_DISABLED")):
+        return "openai", "Codex environment marker (family only)"
+    return "unknown", "not detected"
+
+
+def _resolvable(cfg, name):
+    try:
+        return bool(seat_binary(cfg, name)[0])
+    except Exception:  # noqa: BLE001 -- an unresolvable CLI counts as not installed, which is reported
+        return False
+
+
+def other_seats(cfg, caller, count=1, installed=None):
+    """The first `count` seats of `caller_map[caller]` whose CLI is installed (falls back to the
+    list itself when none is, so the probe can say so loudly). Seats in `named_only` and seats
+    not in the registry are never picked."""
+    cmap = cfg.get("caller_map") or {}
+    cands = list(cmap.get(caller) or cmap.get("unknown") or [])
+    named_only = set(cfg.get("named_only") or [])
+    cands = [c for c in cands if c in cfg["seats"] and c not in named_only]
+    installed = installed or (lambda n: _resolvable(cfg, n))
+    picked = [c for c in cands if installed(c)][:count]
+    for c in cands:
+        if len(picked) >= count:
+            break
+        if c not in picked:
+            picked.append(c)
+    return picked
+
+
+def roster_for_tier(cfg, tier, session_model=None, installed=None):
+    tiers = cfg.get("tiers", {})
+    if str(tier) not in tiers:
+        raise SystemExit("consult: --tier must be one of %s" % ", ".join(sorted(tiers)))
+    caller = caller_key(session_model) if session_model else detect_caller()[0]
+    toks = tiers[str(tier)]
+    n_other = sum(1 for t in toks if t in (OTHER, OTHER2, OTHER_CLAUDE))
+    others = other_seats(cfg, caller, count=max(1, n_other), installed=installed)
+    out, i = [], 0
+    for t in toks:
+        if t in (OTHER, OTHER2, OTHER_CLAUDE):
+            if i < len(others) and others[i] not in out:
+                out.append(others[i])
+            i += 1
+        elif t not in out:
+            out.append(t)
+    return out
+
+
+def same_model_label(cfg, caller, seat_names):
+    """Honesty labels for a roster relative to the caller. SAME-MODEL: a seat is the caller's
+    own model. SAME-FAMILY: only the caller's provider is on the roster. CALLER-UNKNOWN: we
+    could not tell, so either may be true."""
+    labels = []
+    if caller == "unknown":
+        labels.append("CALLER-UNKNOWN (pass --caller; a seat may be the same model as you)")
+        return labels
+    fam = {"opus": "claude", "sonnet": "claude", "fable": "claude", "haiku": "claude",
+           "claude": "claude", "sol": "openai", "luna": "openai", "openai": "openai"}.get(caller)
+    if caller in seat_names:
+        labels.append("SAME-MODEL (%s reviewing its own caller)" % caller)
+    fams = {(cfg["seats"].get(n) or {}).get("family") for n in seat_names}
+    if fam and fams == {fam}:
+        labels.append("SAME-FAMILY (every seat is %s, like the caller)" % fam)
+    return labels
+
+
+def probe(cfg, name):
+    """Liveness with a nonce. `PONG` alone proves the CLI answers; it does NOT prove the CLI
+    can read anything, so the round-level nonce check still applies to the real brief.
+
+    RETRIED ONCE ON A TRANSIENT VERDICT, since 2026-08-25. Measured that day: grok's probe died
+    on `cursor-agent.CMD : Connection lost, reconnecting to agentn.global.api5.cursor.sh` --
+    exit 1, 0 chars, 30.2s. There was no retry here, so the ladder substituted `grok-fast`,
+    which then failed the round's challenge, and the round finished `2 seat(s) - 2 provider(s)
+    DEGRADED`. A thirty-second network blip cost an entire PROVIDER, and the seat was healthy:
+    its `last_ok` was six minutes earlier.
+
+    This is the failure the probe is uniquely bad at, because it is the cheapest call in the
+    round and it decides who is on the roster at all. SKILL.md already promised that a seat
+    which "never got to answer" is retried once -- that promise described `run_seat`'s
+    `attempts` and did not reach the probe, so the doc was broader than the code.
+
+    Only `V.TRANSIENT` verdicts are retried (crash, wall-clock cap, machine slept). A quota
+    wall, an auth lapse or a dead tier is not: asking twice buys nothing and the second ask is
+    another vendor's quota.
+    """
+    seat = cfg["seats"][name]
+    # A probe is contact: the same guard as run_seat, whoever calls it.
+    if not consented(cfg, name):
+        raise ConsentNeeded([name], [seat], "(not started)")
+    binpath, how = seat_binary(cfg, name)
+    if not binpath:
+        record_health(name, "UNRESOLVED", 0.0, "not on PATH in bash or PowerShell")
+        return {"seat": name, "provider": seat["provider"], "display": seat["display"],
+                "verdict": "UNRESOLVED", "ok": False, "seconds": 0.0, "attempts": 1,
+                "first_attempt_verdict": None,
+                "reason": "%s not resolvable in bash OR PowerShell" % seat["cli"]}
+
+    env = build_env(seat, cfg)
+    if seat.get("probe_mode") == "auth-status":
+        return _probe_auth_status(seat, name, binpath, env,
+                                  policy=(cfg.get("policy") or {}).get("claude_auth", "any"))
+    t_round0 = time.time()
+    verdict = reason = text = None
+    first_verdict = None
+    attempt = 0
+    while attempt < PROBE_ATTEMPTS:
+        attempt += 1
+        # A FRESH nonce and a FRESH scratch cwd per attempt. Reusing either would let a
+        # straggler from the first attempt satisfy the second.
+        nonce = "PONG-%s" % uuid.uuid4().hex[:8].upper()
+        argv = list(seat.get("probe_argv") or seat["argv"])
+        argv[0] = binpath
+        argv.append("Reply with exactly: %s" % nonce)
+        cwd = tempfile.mkdtemp(prefix="consult-probe-")
+        penv = env_for_cwd(seat, env, cwd)
+        t0 = time.time()
+        if needs_powershell(binpath):
+            out, err, rc, to = _run_powershell_seat(argv, cwd, PROBE_TIMEOUT, penv)
+        else:
+            out, err, rc, to = _run_bash_seat(argv, cwd, PROBE_TIMEOUT, penv, stdin_text="")
+        dt = time.time() - t0
+        shutil.rmtree(cwd, ignore_errors=True)
+
+        verdict, reason = _probe_verdict(seat, out, err, rc, nonce, to)
+        if verdict == V.OK:
+            reason = "answered in %.1fs" % dt
+        text, _meta = V.extract_payload(seat, out, err)
+        if attempt == 1:
+            first_verdict = verdict
+        if verdict not in V.TRANSIENT:
+            break
+        if attempt < PROBE_ATTEMPTS:
+            print("consult: probe %s -> %s (%s); retrying once -- a transient probe failure "
+                  "otherwise costs this seat's whole provider" % (name, verdict, reason[:80]))
+
+    total = time.time() - t_round0
+    if attempt > 1 and verdict == V.OK:
+        # Say that the roster slot was RECOVERED. A silent recovery reads as a clean probe and
+        # hides how close the round came to losing a provider.
+        reason = "%s (recovered on attempt %d after %s)" % (reason, attempt, first_verdict)
+    record_health(name, verdict, total, reason, len((text or "").strip()))
+    return {"seat": name, "provider": seat["provider"], "display": seat["display"],
+            "verdict": verdict, "ok": verdict == V.OK, "seconds": round(total, 1),
+            "attempts": attempt, "first_attempt_verdict": first_verdict,
+            "reason": reason, "resolved": binpath, "resolved_how": how,
+            "stderr": (err or "")[-2000:] if verdict != V.OK else ""}
+
+
+# -------------------------------------------------------------------------------- roster
+
+# A provider name that does not identify a vendor cannot be counted as one. The `free` seat
+# declares `"varies"` because the opencode gateway routes to whoever is up -- so counting it
+# let anthropic + openai + free-routed-to-openai report `provider_count=3` and `complete=true`
+# when two model vendors had answered. (Sol, 2026-08-22.) A free seat still runs and its
+# findings still count; it just does not earn an independence slot until it records which
+# vendor served it.
+PLACEHOLDER_PROVIDERS = {"varies", "unknown", ""}
+
+
+def countable_providers(cfg, seat_names):
+    """The set of DISTINCT, IDENTIFIED vendors among these seats."""
+    out = set()
+    for n in seat_names:
+        seat = cfg["seats"].get(n) or {}
+        p = (seat.get("served_provider") or seat.get("provider") or "").strip().lower()
+        if p and p not in PLACEHOLDER_PROVIDERS:
+            out.add(p)
+    return out
+
+
+def count_providers(cfg, seat_names):
+    return len(countable_providers(cfg, seat_names))
+
+
+def order_by_health(cfg, seat_names):
+    """Order a substitution ladder using the health ledger -- WITHIN a provider only.
+
+    ADVISORY ONLY. This never removes a seat and never decides availability: a live probe does
+    that, every run. Entries older than HEALTH_STALE_S carry no weight at all, because a cached
+    answer about a quota is a description, not the thing it describes.
+
+    THE LADDER'S PROVIDER ORDER IS POLICY AND IS NOT NEGOTIABLE. It encodes "prefer a
+    non-Anthropic vendor before falling back to Fable". A first version sorted the whole list
+    by health and promoted `fable` above `gemini`, quietly collapsing a three-vendor round to
+    one -- the exact outcome the ladder exists to prevent. So provider order is taken from the
+    ladder and health only breaks ties among that provider's own candidates.
+    """
+    h = load_health().get("seats", {})
+    now = time.time()
+
+    # Rank by CONTIGUOUS run of one provider, not by provider: the 2026-11-19 sol ladder is
+    # fable (anthropic), luna (openai), opus (anthropic). Grouping by provider pulled opus up
+    # beside fable and let the health ledger put it FIRST, breaking the "latest Fable
+    # immediately" rule. Health may only reorder seats that sit next to each other in the
+    # ladder and share a provider.
+    run_rank, rank, prev = [], -1, object()
+    for n in seat_names:
+        p = (cfg["seats"].get(n) or {}).get("provider", "")
+        if p != prev:
+            rank += 1
+            prev = p
+        run_rank.append(rank)
+
+    def key(item):
+        idx, n = item
+        row = h.get(n) or {}
+        age = None
+        seen = row.get("last_seen")
+        if seen:
+            try:
+                age = now - calendar.timegm(time.strptime(seen, "%Y-%m-%dT%H:%M:%SZ"))
+            except (ValueError, OverflowError):
+                age = None
+        if age is None or age > HEALTH_STALE_S:
+            health_tier, latency = 1, 0.0            # unknown: neutral
+        else:
+            health_tier = 2 if row.get("last_verdict") not in (None, V.OK) else 0
+            latency = row.get("avg_seconds") or 0.0
+        return (run_rank[idx], health_tier, latency, idx)
+
+    return [n for _i, n in sorted(list(enumerate(seat_names)), key=key)]
+
+
+def ladder(cfg, key):
+    """(fallback seats, fixed). A ladder is a list, or {"seats": [...], "order": "fixed"} when the
+    health ledger must never reorder it. Named-only seats are never fallbacks."""
+    raw = (cfg.get("substitution") or {}).get(key) or []
+    fixed = False
+    if isinstance(raw, dict):
+        fixed = raw.get("order") == "fixed"
+        raw = raw.get("seats") or []
+    named_only = set(cfg.get("named_only") or [])
+    return [c for c in raw if c != key and c not in named_only], fixed
+
+
+def build_roster(cfg, requested=None, probe_seats=True, substitute_auth=False, answered=(),
+                 may_contact=None):
+    """Resolve the requested seats, probe them, and apply the substitution ladder.
+
+    Returns (roster, report). `roster` is a list of dicts with the seat that will actually
+    run and, when substituted, what it replaced and why.
+
+    `answered` (a --resume) names seats that already answered OK. A seat asked for BY NAME
+    that already answered goes on the roster unprobed: a probe could only evict it, or buy a
+    substitute to re-review what it already reviewed (measured 2026-09-28 -- see
+    run_round). Only the head of the ladder: the checkpoint does not record which ask a
+    substitute answered, so an answered opus cannot be matched to `sol` or `grok`. The
+    ladder still reaches it, and run_round then reuses its answer instead of re-running it.
+
+    AUTH READINESS GATE (2026-10-01). A REQUESTED seat whose probe says AUTH is NOT
+    walked down the ladder: it is reported as AUTH_BLOCKED and listed in
+    report["auth_blocked"]. A login problem is a fix the user makes in one command, not a
+    vendor outage, and substituting it hid it -- on 2026-09-24 all three Claude seats were
+    refused "not signed in" (a probe bug) and the round quietly ran on other vendors. Quota,
+    timeout and dead seats still substitute. `substitute_auth=True` restores the old walk,
+    deliberately. AUTH on a FALLBACK candidate is still just skipped: nobody asked for it.
+    """
+    names = []
+    for tok in (requested or [t for t in cfg["default_roster"] if not t.startswith("@")]
+                or roster_for_tier(cfg, 2)):
+        key = resolve_alias(cfg, tok)
+        if key is None:
+            names.append(("__unknown__", tok))
+        elif key not in [k for k, _ in names]:
+            names.append((key, tok))
+
+    roster, report = [], []
+    used_providers = set()
+    # A QUOTA wall is an ACCOUNT fact, not a model fact: measured 2026-09-24, one account on a
+    # free plan refused every named model, and each refusal took ~115 s -- walking a five-seat
+    # ladder on that account cost ~11 minutes to learn one thing. After one seat on a billing
+    # account walls, its siblings are skipped, and each skip is REPORTED -- never silent.
+    walled_billing = {}
+    auth_blocked = []
+    needs_consent = []
+    asked_by_name = {k for k, _ in names if k != "__unknown__"}
+    for key, asked in names:
+        if key == "__unknown__":
+            report.append({"asked": asked, "status": "UNKNOWN_SEAT",
+                           "note": "no seat matches %r -- see seats.json" % asked})
+            continue
+        # The head of the ladder is the seat the user asked for and is never reordered. Only
+        # the FALLBACKS are ordered by the health ledger -- fastest known, recent refusals
+        # last. Advisory: nothing is skipped, every candidate is still probed live.
+        _fallbacks, _fixed = ladder(cfg, key)
+        chain = [key] + (_fallbacks if _fixed else order_by_health(cfg, _fallbacks))
+        # An asked seat is never placed by another ask's ladder (asked_by_name, below), and names
+        # are de-duplicated, so an answered seat cannot already be on the roster here.
+        if key in answered:
+            roster.append({"seat": key, "asked": key, "provider": cfg["seats"][key]["provider"],
+                           "display": cfg["seats"][key]["display"],
+                           "probe": "skipped: answered before --resume"})
+            continue
+        chosen = None
+        for cand in chain:
+            if cand not in cfg["seats"] or cand.startswith("_"):
+                continue
+            if any(r["seat"] == cand for r in roster):
+                continue
+            # A seat asked for BY NAME in this round is never a substitute for another ask: it
+            # would fill that ask now, then its own ask would find itself taken and end in
+            # NO_LIVE_SEAT -- one row where two were asked, and the next rung (e.g. opus) never
+            # tried. Measured 2026-11-12 when agy joined the sol ladder: `sonnet,sol,agy` with
+            # sol walled gave sol->agy and no opus. Same for `sonnet,opus` with sonnet down.
+            if cand != key and cand in asked_by_name:
+                continue
+            bill = cfg["seats"][cand].get("billing")
+            if probe_seats and bill in walled_billing:
+                report.append({"seat": cand, "provider": cfg["seats"][cand]["provider"],
+                               "display": cfg["seats"][cand]["display"], "ok": False,
+                               "verdict": "SKIPPED_SAME_BILLING",
+                               "reason": "billing account %r already walled by %s this run"
+                                         % (bill, walled_billing[bill])})
+                continue
+            # NO CONTACT WITHOUT CONSENT, the connection test included: it is a message to
+            # that provider. The ladder stops here rather than walking past the seat, so
+            # the user is asked about the seat the round wanted, not about a substitute.
+            if may_contact is not None and not may_contact(cand):
+                needs_consent.append(cand)
+                break
+            if not probe_seats:
+                chosen = {"seat": cand, "asked": key,
+                          "provider": cfg["seats"][cand]["provider"],
+                          "display": cfg["seats"][cand]["display"],
+                          "probe": "skipped"}
+                break
+            p = probe(cfg, cand)
+            report.append(p)
+            # A Claude subscription is NOT walled as an account: its limits are per model, and this session
+            # is itself running on it. Since 2026-11-19 the sol ladder is fable -> luna -> opus,
+            # so a Fable QUOTA walling `claude-max` would silently skip Opus, the last rung.
+            if (p.get("verdict") == V.QUOTA and bill
+                    and cfg["seats"][cand].get("quota_scope", "account") == "account"):
+                walled_billing[bill] = cand
+            if p["ok"]:
+                chosen = {"seat": cand, "asked": key, "provider": p["provider"],
+                          "display": p["display"], "probe": "OK",
+                          "seconds": p["seconds"]}
+                break
+            if cand == key and p.get("verdict") == V.AUTH and not substitute_auth:
+                auth_blocked.append({"seat": key, "reason": p.get("reason", "")})
+                report.append({"asked": key, "status": "AUTH_BLOCKED",
+                               "note": "login problem -- NOT substituted. Log this seat's CLI "
+                                       "in (references/seats.md) and re-run, or pass "
+                                       "--substitute-auth to fall back on purpose"})
+                break
+        if any(b["seat"] == key for b in auth_blocked):
+            continue
+        if chosen is None and needs_consent and needs_consent[-1] in chain:
+            continue
+        if chosen is None:
+            report.append({"asked": key, "status": "NO_LIVE_SEAT",
+                           "note": "every candidate in the ladder %s refused" % chain})
+            continue
+        if chosen["seat"] != key:
+            chosen["substituted_for"] = key
+        roster.append(chosen)
+    used_providers = countable_providers(cfg, [r["seat"] for r in roster])
+
+    # DEGRADED means "fewer independent vendors than this round ASKED for" -- not "fewer than
+    # three". A deliberate one-seat sanity check is not degraded, and labelling it so is the
+    # false RED twin of the false green: a warning that fires on every healthy run is a warning
+    # nobody reads.
+    requested_providers = count_providers(cfg, [k for k, _ in names if k in cfg["seats"]])
+    unknown_asked = [a for k, a in names if k == "__unknown__"]
+    return roster, {"probes": report, "providers": sorted(used_providers),
+                    # Every seat the round is owed an answer for, implicit requests included.
+                    "requested_keys": [k for k, _ in names if k in cfg["seats"]],
+                    "provider_count": len(used_providers),
+                    "requested_providers": requested_providers,
+                    "seat_count": len(roster),
+                    "auth_blocked": auth_blocked,
+                    "needs_consent": needs_consent,
+                    "unknown_asked": unknown_asked,
+                    "degraded": len(used_providers) < requested_providers}
+
+
+def roster_label(meta):
+    """The honest one-line header. Three Claude models is ONE seat with three names, and a
+    round that says '3 seats' when one vendor answered is the false green wearing a suit.
+
+    NAME ONLY THE PROVIDERS THAT ANSWERED. `meta["providers"]` is filled by the pre-round
+    PONG probe; `answered_providers` by the real results. Reading the former printed
+    `0 seat(s) - 0 provider(s) [anthropic, openai, xai]` on 2026-08-22 -- a count and a list
+    contradicting each other on the same line, with all three vendors named while none had
+    answered. (Found independently by Sonnet 5 and Sol.)
+    """
+    provs = meta.get("answered_providers")
+    if provs is None:
+        provs = meta.get("providers", [])
+    base = "%d seat(s) - %d provider(s) [%s]" % (
+        meta["seat_count"], meta["provider_count"], ", ".join(provs) or "none")
+    want = meta.get("requested_providers", 3)
+    if meta["provider_count"] < want:
+        base += "  DEGRADED (asked for %d provider(s))" % want
+    return base
+
+
+# The names a round writes itself. A stale one is exactly what the archiver exists to move, so
+# a brief that mentions one ("compare with 03-grok.md") never keeps it in place.
+_ROUND_OUTPUT = re.compile(r"^(\d\d-[\w.-]+\.md|[\w.-]+\.REFUSAL\.txt|ROUND[\w.-]*\.json|_round\.log)$")
+
+
+def brief_named_files(brief_text, out_dir):
+    """Entries of `out_dir` that the brief names, by bare name or by path.
+
+    2026-09-21: a brief inside --out-dir pointed seats at `<round-dir>/DIFF.patch`.
+    `secure_brief` protected the brief and the archiver moved the diff this very round had
+    written; one seat reported the file missing, the third provider returned nothing, and the
+    round shipped DEGRADED. The guarantee covered one FILE and was read as covering the
+    DIRECTORY. A name counts only as a whole token -- `union.diffstat` does not name
+    `union.diff`.
+    """
+    if not brief_text or not os.path.isdir(out_dir):
+        return set()
+    keep = set()
+    for name in os.listdir(out_dir):
+        if name.startswith("_archive") or _ROUND_OUTPUT.match(name):
+            continue
+        if re.search(r"(?<![\w.-])%s(?![\w-]|\.\w)" % re.escape(name), brief_text):
+            keep.add(name)
+    return keep
+
+
+def clear_round_dir(out_dir, keep=()):
+    """Archive whatever a previous run left here before writing a new round.
+
+    A first round writes `03-grok.REFUSAL.txt`; a rerun that succeeds rewrites only
+    `03-grok.md` and the stale refusal sits beside the good answer, presented as part of the
+    current round. (Sol, 2026-08-22.) Nothing is deleted -- a refusal is evidence.
+
+    `keep`: entries the brief names (see `brief_named_files`); they stay where the brief says.
+    """
+    if not os.path.isdir(out_dir):
+        return None, []
+    keep = set(keep or ())
+    leftovers = [n for n in os.listdir(out_dir)
+                 if not n.startswith("_archive") and n not in keep]
+    if not leftovers:
+        return None, []
+    # makedirs(exist_ok=False) after a check-then-act loop crashed the second of two
+    # concurrent rounds sharing an out-dir. (Sonnet 5 §4, 2026-08-22.)
+    dest = None
+    for n in range(1, 100):
+        cand = os.path.join(out_dir, "_archive-%02d" % n)
+        try:
+            os.makedirs(cand)
+            dest = cand
+            break
+        except FileExistsError:
+            continue
+    if dest is None:
+        return None, []
+    # A MOVE THAT FAILS LEAVES A STALE FILE PRESENTED AS PART OF THIS ROUND -- which is the
+    # exact false green this function exists to prevent, arriving through the error path
+    # instead of the happy one. `except OSError: pass` made that silent; on Windows a file
+    # another process still holds raises WinError 32 and is precisely the case that matters.
+    # Not fatal (a locked file must not cost a paid round), but never silent, and the manifest
+    # carries it so a reader of ROUND.json alone still learns the directory is mixed.
+    stragglers = []
+    for name in leftovers:
+        try:
+            shutil.move(os.path.join(out_dir, name), os.path.join(dest, name))
+        except OSError as e:
+            stragglers.append((name, str(e)))
+    return dest, stragglers
+
+
+class SeatAuthNotReady(Exception):
+    """A requested seat failed its login probe. The round does not start: a quietly thinner
+    round (or one run by substitutes) reads as the round that was asked for."""
+
+    def __init__(self, blocked):
+        self.blocked = blocked
+        super().__init__("; ".join("%s: %s" % (b["seat"], b["reason"]) for b in blocked))
+
+
+def _load_consent():
+    return _read_json(CONSENT_PATH, {"approved": {}})
+
+
+# Provider defaults, so "unset" and "set to the default" are the same destination.
+_DEFAULT_URLS = {"ANTHROPIC_BASE_URL": "https://api.anthropic.com",
+                 "OPENAI_BASE_URL": "https://api.openai.com/v1"}
+# Variables that change where a child tool sends what it is given, or which configuration it
+# loads. Read from the seat's EFFECTIVE environment (build_env), never the caller's shell.
+_DESTINATION_VARS = ("OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR",
+                     "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME")
+
+
+def _effective_destination(seat, cfg):
+    try:
+        env = build_env(seat, cfg)
+    except Exception:  # noqa: BLE001 -- an env that cannot be built never matches a consent (consented)
+        return {"error": "environment could not be built"}
+    out = {}
+    for k0, v in sorted(env.items()):
+        # Windows variable names are case-insensitive: openai_base_url IS OPENAI_BASE_URL. On
+        # POSIX they are two variables, and folding them let one mask a change to the other.
+        k = k0.upper() if IS_WINDOWS else k0
+        if not (k.upper().endswith("_BASE_URL") or k.upper() in _DESTINATION_VARS):
+            continue
+        v = (v or "").strip()
+        if k.upper().endswith("_BASE_URL"):
+            v = v.rstrip("/")
+            if v == _DEFAULT_URLS.get(k):
+                continue
+        if v:
+            out[k] = v
+    return out
+
+
+# THE TOOL'S OWN USER CONFIG CAN MOVE THE BRIEF TOO (round 8): an OpenCode provider "baseURL"
+# or a Codex model_provider / base_url edited after consent sends later briefs elsewhere under
+# the old approval. Claude seats run --restricted, which reads no settings files.
+# Round 9: matching physical lines missed a TOML multi-line string and OpenCode's {file:...}
+# substitution, and the paths came from this process's environment, not the child's. Now:
+# - Codex: the PARSED config, minus the tables Codex itself rewrites (project trust, plugins,
+#   desktop and TUI state), so its own bookkeeping does not ask again; without tomllib
+#   (Python < 3.11) or on a parse error, the whole file.
+# - OpenCode: the whole file (OpenCode does not rewrite it), plus the content of every
+#   {file:...} it substitutes and the value of every {env:...} in the child's environment.
+_CODEX_OWN_TABLES = ("projects", "plugins", "marketplaces", "desktop", "tui", "notice",
+                     "windows", "features")
+_OC_SUBST = re.compile(r"\{(file|env):([^}]+)\}")
+
+
+_TOML_HEADER = re.compile(r"""^\s*\[\[?\s*(?:"([^"\\]*)"|'([^']*)'|([A-Za-z0-9_-]+))""")
+
+
+def _codex_routing_text(text):
+    """Python < 3.11 has no TOML reader. Drop Codex's own tables by their [header] lines, but
+    only when the file has no multi-line string, which could hold a line that looks like a
+    header; otherwise the whole file decides."""
+    if '"""' in text or "'''" in text:
+        return {"whole_file": text}
+    kept, own = [], False
+    for ln in text.lstrip("﻿").splitlines():
+        m = _TOML_HEADER.match(ln)
+        if m:
+            own = (m.group(1) or m.group(2) or m.group(3)) in _CODEX_OWN_TABLES
+        elif ln.lstrip().startswith("["):
+            own = False   # a header the pattern cannot read is kept, never inherits "own"
+        if not own:
+            kept.append(ln.strip())
+    return {"text_minus_own_tables": [ln for ln in kept if ln]}
+
+
+def _codex_routing(text):
+    try:
+        import tomllib
+    except ImportError:
+        return _codex_routing_text(text)
+    try:
+        data = tomllib.loads(text)
+    except Exception:  # noqa: BLE001 -- invalid TOML: the whole file decides
+        return {"whole_file": text}
+    return {k: v for k, v in data.items() if k not in _CODEX_OWN_TABLES}
+
+
+def _opencode_routing(text, cfg_dir, env):
+    out = {"whole_file": text, "file": {}, "env": {}}
+    for kind, ref in _OC_SUBST.findall(text):
+        ref = ref.strip()
+        if kind == "env":
+            out["env"][ref] = env.get(ref)
+            continue
+        fp = os.path.expanduser(ref)
+        if not os.path.isabs(fp):
+            fp = os.path.join(cfg_dir, fp)
+        try:
+            with io.open(fp, encoding="utf-8", errors="replace") as fh:
+                out["file"][ref] = fh.read()
+        except OSError:
+            out["file"][ref] = None
+    return out
+
+
+def user_config_routing(seat, env=None):
+    """{path: digest of what in it can route the brief, or None when absent} for the seat's
+    tool, with paths resolved in the environment the CHILD gets (env; default: this one)."""
+    import hashlib
+    env = os.environ if env is None else env
+    tool = os.path.basename(str(seat.get("cli") or (seat.get("argv") or [""])[0])).lower()
+    tool = re.sub(r"\.(exe|cmd|ps1|bat)$", "", tool)
+    home = os.path.expanduser("~")
+    if tool == "opencode":
+        d = env.get("OPENCODE_CONFIG_DIR") or os.path.join(
+            env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "opencode")
+        paths = [os.path.join(d, n) for n in ("opencode.json", "opencode.jsonc", "config.json")]
+        if env.get("OPENCODE_CONFIG"):
+            paths.append(env["OPENCODE_CONFIG"])
+    elif tool == "codex":
+        paths = [os.path.join(env.get("CODEX_HOME") or os.path.join(home, ".codex"),
+                              "config.toml")]
+    else:
+        return {}
+    out = {}
+    for p_ in paths:
+        try:
+            with io.open(p_, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            out[p_] = None
+            continue
+        what = (_codex_routing(text) if tool == "codex"
+                else _opencode_routing(text, os.path.dirname(p_), env))
+        out[p_] = hashlib.sha256(json.dumps(what, sort_keys=True, default=str)
+                                 .encode("utf-8")).hexdigest()
+    return out
+
+
+def _child_user_config(seat, cfg):
+    """user_config_routing in the child's environment (round 9: set_env can move CODEX_HOME)."""
+    try:
+        return user_config_routing(seat, build_env(seat, cfg))
+    except Exception:  # noqa: BLE001 -- an env that cannot be built never matches a consent
+        return {"unbuildable": True}
+
+
+def consent_fingerprint(seat, cfg=None):
+    """What the user agreed to: this provider, through this command, with these arguments.
+    Consent recorded by NAME alone survived a config that pointed the same name somewhere
+    else, so a changed destination was never asked about."""
+    import hashlib
+    seat = seat or {}
+    # EVERYTHING THAT DECIDES WHERE THE BRIEF GOES. The probe command, the injected config
+    # (set_env can carry a whole provider config), which binary is found (path_hint), which
+    # variables pass through, and for a Claude seat the gateway the CLI will use.
+    what = {"provider": seat.get("provider"), "cli": seat.get("cli"), "argv": seat.get("argv"),
+            "model": seat.get("model"), "via": seat.get("via"),
+            "probe_argv": seat.get("probe_argv"), "set_env": seat.get("set_env"),
+            # A set, not a list: build_env treats it as one, so its order is not a new place.
+            "path_hint": seat.get("path_hint"), "pass_env": sorted(seat.get("pass_env") or []),
+            # What the seat may READ is part of what it is sent, and where it starts.
+            "cwd": seat.get("cwd"),
+            "reads": seat.get("reads"), "read_only": seat.get("read_only"),
+            "restricted_add_dirs": seat.get("restricted_add_dirs"),
+            "prompt_mode": seat.get("prompt_mode"),
+            # The gateway and config the child will actually use, after the env policy.
+            "effective": _effective_destination(seat, cfg),
+            "user_config": _child_user_config(seat, cfg)}
+    return hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def consented(cfg, seat_name):
+    """Has the user agreed that this seat may receive briefs? Preapproved in the user's config,
+    or recorded by an earlier `--allow-seat` / `--yes` FOR THE SAME DESTINATION."""
+    if seat_name in ((cfg.get("consent") or {}).get("preapproved") or []):
+        return True
+    rec = (_load_consent().get("approved") or {}).get(seat_name)
+    if not isinstance(rec, dict):
+        return False
+    seat = (cfg.get("seats") or {}).get(seat_name)
+    # An environment that cannot be built names no destination, so nothing was agreed to.
+    if "error" in _effective_destination(seat or {}, cfg):
+        return False
+    return rec.get("fingerprint") == consent_fingerprint(seat, cfg)
+
+
+def record_consent(cfg, seat_names):
+    with _FileLock(CONSENT_PATH):
+        data = _load_consent()
+        appr = data.setdefault("approved", {})
+        for n in seat_names:
+            seat = cfg["seats"].get(n) or {}
+            appr[n] = {"provider": seat.get("provider"), "cli": seat.get("cli"),
+                       "fingerprint": consent_fingerprint(seat, cfg),
+                       "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        _write_json(CONSENT_PATH, data)
+
+
+def disclosure(cfg, names, out_dir, extra_dirs=()):
+    lines = ["consult sends the brief, and the content of any file a seat opens, to:"]
+    for n in names:
+        seat = cfg["seats"].get(n) or {}
+        lines.append("  - %s: %s, through the `%s` command on this computer (your own login "
+                     "with that provider)" % (n, seat.get("display", n), seat.get("cli")))
+    lines += ["Each seat can read the folder given as --repo%s." % (
+                  "" if all((cfg["seats"].get(n) or {}).get("reads") == "add_dirs" for n in names)
+                  else ", and some seats can read other folders on this computer too"),
+              "Round files (the brief copy, every answer, ROUND.json) are written to %s and kept "
+              "until you delete them. Temporary copies are removed when the round ends." % out_dir,
+              "Your consent is recorded per seat in %s." % CONSENT_PATH]
+    if extra_dirs:
+        lines.insert(-2, "Seats are also given these folders, because the brief names files in "
+                         "them: %s" % ", ".join(extra_dirs))
+    lines.insert(-1, "Asking to change a seat's provider, command or arguments asks again.")
+    return "\n".join(lines)
+
+
+class ConsentNeeded(Exception):
+    """A seat on the roster has not been approved to receive briefs. Nothing was sent to it,
+    not even the connection test."""
+
+    def __init__(self, names, seats, out_dir, extra_dirs=()):
+        self.names = names
+        self.seats = seats
+        self.out_dir = out_dir
+        self.extra_dirs = list(extra_dirs)
+        super().__init__(", ".join(names))
+
+
+class ProjectConfigRefused(Exception):
+    """A seat not sent because its tool would read a settings file inside the project."""
+
+    def __init__(self, seat, files):
+        self.seat, self.files = seat, list(files)
+        super().__init__(
+            "not sent: %s can change where %s's tool sends the brief, and your consent does "
+            "not cover a project's own settings -- review it and run this seat from a folder "
+            "without it" % (", ".join(self.files), seat))
+
+
+class RoundPreconditionError(Exception):
+    """The round could not start. NOT a seat failure -- the seats were never asked.
+
+    Attributing a precondition failure to the vendors is a false signal with a direction: the
+    operator sees three dead CLIs and starts repairing installs. Reported 2026-08-22 by a calling
+    session, which lost a full round to exactly that, having probed the roster
+    green moments earlier.
+    """
+
+
+def secure_brief(brief_path, out_dir):
+    """Copy the brief somewhere the round cannot destroy, and return the safe path.
+
+    THE DEFECT THIS EXISTS FOR (2026-08-22, first real outside use):
+    putting the brief INSIDE `--out-dir` is the natural thing to do -- one directory per
+    round, brief and outputs together -- and `clear_round_dir()` archived it away before the
+    first seat was dispatched. Every seat then died in `plant_nonce` with a bare
+    `FileNotFoundError` at 0.0s, which is indistinguishable from a three-vendor outage.
+
+    The fix is to remove the failure class, not to report it better: the brief is read into a
+    scratch copy BEFORE the archiver runs, so the layout simply works.
+    """
+    brief_path = os.path.abspath(brief_path)
+    if not os.path.isfile(brief_path):
+        raise RoundPreconditionError(
+            "the brief does not exist: %s" % brief_path)
+    try:
+        with io.open(brief_path, encoding="utf-8", errors="replace") as fh:
+            body = fh.read()
+    except OSError as e:
+        raise RoundPreconditionError("cannot read the brief %s: %s" % (brief_path, e)) from e
+    if not body.strip():
+        raise RoundPreconditionError(
+            "the brief is empty: %s -- a round with no question is not a round" % brief_path)
+
+    safe_dir = _mkdtemp("consult-brief-src-")
+    safe = os.path.join(safe_dir, os.path.basename(brief_path) or "brief.md")
+    with io.open(safe, "w", encoding="utf-8", newline="") as fh:
+        fh.write(body)
+
+    try:
+        inside = os.path.abspath(out_dir) == os.path.commonpath(
+            [os.path.abspath(out_dir), brief_path])
+    except ValueError:          # different drives: cannot be inside
+        inside = False
+    return safe, inside
+
+
+CHECKPOINT = "ROUND-PROGRESS.json"
+
+
+def _seat_stem(idx, seat_name):
+    return "%02d-%s" % (idx, seat_name)
+
+
+def _quote_analysis_lines(analysis):
+    """`quote analysis:` block for a REFUSAL record -- one line per missed challenge quote."""
+    if not analysis or not analysis.get("items"):
+        return ""
+    out = ["", "quote analysis: (annotation only; the verdict above stands)"]
+    for i in analysis["items"]:
+        if i["status"] == "misnumbered":
+            out.append("  %s: asked line %s, quoted real line(s) %s, offset %+d%s" % (
+                i["file"], i["asked_line"], ", ".join(str(n) for n in i["quoted_lines"]),
+                i["offset"], " -- ALSO IN THE BRIEF, proves nothing" if i["visible_in_brief"] else ""))
+        elif i["status"] == "not_in_file":
+            out.append("  %s: asked line %s, quoted text is in NO line of the file"
+                       % (i["file"], i["asked_line"]))
+        else:
+            out.append("  %s: asked line %s, %s" % (i["file"], i["asked_line"],
+                                                   i["status"].replace("_", " ")))
+    return "\n".join(out)
+
+
+def write_seat_result(out_dir, idx, res):
+    """Persist ONE seat's answer the moment it arrives.
+
+    Until 2026-08-22 every answer was held in memory and written only after the LAST seat
+    finished (`t.join()` came before the first `io.open`). A round killed at minute 15 of 16 --
+    a closed lid, a power blip, a Ctrl-C -- lost all three reviews, including the two that had
+    already come back, and burned three vendors' quota for nothing. Now the loss window is one
+    seat, and a re-run picks up the rest.
+    """
+    stem = _seat_stem(idx, res["seat"])
+    md = os.path.join(out_dir, stem + ".md")
+    with io.open(md, "w", encoding="utf-8", newline="") as fh:
+        fh.write("<!-- seat=%s provider=%s verdict=%s seconds=%.1f attempts=%s -->\n\n"
+                 % (res["seat"], res.get("provider"), res["verdict"],
+                    res.get("seconds") or 0, res.get("attempts", 1)))
+        fh.write(res.get("text") or "")
+    if res["verdict"] != V.OK:
+        # A seat that could not run is recorded as a REFUSAL, verbatim, never skipped.
+        with io.open(os.path.join(out_dir, stem + ".REFUSAL.txt"), "w",
+                     encoding="utf-8", newline="") as fh:
+            # `evidence:` is the text the verdict MATCHED. The stderr below is only a tail, and
+            # on 2026-09-18 a TRUST record cited a string its own stderr did not contain.
+            fh.write("verdict: %s\nreason: %s\nrc: %s\nattempts: %s\nevidence: %s\n\n"
+                     "--- stdout ---\n%s\n--- stderr ---\n%s\n"
+                     % (res["verdict"], res.get("reason"), res.get("rc"),
+                        res.get("attempts", 1),
+                        (res.get("refusal_evidence") or "(none)").replace("\n", "\n  ")
+                        + _quote_analysis_lines(res.get("challenge_analysis")),
+                        (res.get("raw_stdout") or "")[:20000],
+                        (res.get("stderr") or "")[:8000]))
+    return md
+
+
+def annotate_challenge(res, repo, brief_path, challenge=None):
+    """Say WHY a seat's challenge quotes missed. Annotation only -- the verdict never changes.
+
+    2026-09-24: a Sonnet seat read both challenge files (its Read tool printed the right
+    numbers), then quoted line 8 and line 14 from memory as "line 9". The record said "no
+    evidence this seat opened them", which reads as fabrication. Design decision:
+    keep the verdict strict, label the reason. See challenge_analysis.py.
+    """
+    ch = res.get("challenge") or {}
+    missed = ch.get("missed")
+    if missed is None and challenge:
+        missed = (V.challenge_result(res.get("text") or "", challenge) or {}).get("missed")
+    if not missed or not repo:
+        return res
+    a = CA.analyse(res.get("text"), missed, repo,
+                   CA.brief_context(brief_path) if brief_path else "")
+    res["challenge_analysis"] = a
+    if res.get("verdict") == V.CHALLENGE_MISSED:
+        res["reason"] = (res.get("reason") or "") + CA.reason_suffix(a)
+    return res
+
+
+def write_probe_refusals(out_dir, probes):
+    """A seat that failed the pre-round PROBE is a seat that could not run -- record it.
+
+    Until 2026-09-24 only DISPATCHED seats got a REFUSAL file. Round 31 (2026-09-18) tried
+    seven seats; five Cursor-routed seats and `agy` failed the probe, and the manifest said
+    "2 seat(s)" with nothing on disk to say otherwise -- the running session hand-wrote
+    REFUSAL files from stdout to make the record honest. Returns the seat names recorded.
+    """
+    names = []
+    for p in probes or []:
+        if p.get("ok") or not p.get("seat"):
+            continue    # OK probes, and the NO_LIVE_SEAT / UNKNOWN_SEAT summary rows
+        names.append(p["seat"])
+        with io.open(os.path.join(out_dir, "probe-%s.REFUSAL.txt" % p["seat"]), "w",
+                     encoding="utf-8", newline="") as fh:
+            fh.write("verdict: %s\nstage: pre-round probe (never dispatched)\nreason: %s\n"
+                     "provider: %s\nattempts: %s\nfirst_attempt_verdict: %s\nseconds: %s\n\n"
+                     "--- stderr (tail) ---\n%s\n"
+                     % (p.get("verdict"), p.get("reason"), p.get("provider"),
+                        p.get("attempts"), p.get("first_attempt_verdict"), p.get("seconds"),
+                        p.get("stderr") or "(not captured)"))
+    return names
+
+
+_ckpt_lock = __import__("threading").Lock()
+
+
+def _file_sha256(path):
+    import hashlib
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def checkpoint_seat(out_dir, idx, res):
+    """Append one seat to the round's progress file, atomically."""
+    with _ckpt_lock:
+        path = os.path.join(out_dir, CHECKPOINT)
+        data = _read_json(path, {"seats": {}})
+        data.setdefault("seats", {})[res["seat"]] = {
+            "idx": idx, "verdict": res["verdict"], "provider": res.get("provider"),
+            "chars": res.get("chars"), "seconds": res.get("seconds"),
+            "attempts": res.get("attempts", 1), "file": _seat_stem(idx, res["seat"]) + ".md",
+            "reason": (res.get("reason") or "")[:300],
+            "challenge": res.get("challenge"),
+            "served_provider": res.get("served_provider"),
+            "proof": res.get("proof"),
+            "exit_warning": res.get("exit_warning"),
+            "stream_errors": res.get("stream_errors"),
+            "substituted_for": res.get("substituted_for"),
+            # What a --resume checks before it reuses the answer: the bytes written now.
+            "sha256": _file_sha256(os.path.join(out_dir, _seat_stem(idx, res["seat"]) + ".md")),
+        }
+        data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        _write_json(path, data)
+
+
+def round_binding(cfg, brief_path, repo=None, named=None):
+    """What a stored answer was given for. A resume reuses an answer only when all of it is
+    unchanged: an answer to an older brief, another config, another engine, another --repo or
+    files the brief names that have changed since is not an answer to this round."""
+    import hashlib
+    # Text, not bytes: the round works on a copy whose line endings may differ.
+    with io.open(brief_path, encoding="utf-8", errors="replace") as fh:
+        sha = hashlib.sha256(fh.read().encode("utf-8")).hexdigest()
+    h = hashlib.sha256()
+    # A NAMED FOLDER COUNTS BY ITS FILES: hashing its path alone let a resume reuse answers
+    # about files that had since changed inside it.
+    expanded = []
+    for path in named or []:
+        if os.path.isdir(path):
+            for dp, dn, fn in os.walk(path):
+                dn[:] = sorted(d for d in dn if d not in (".git", "__pycache__", "node_modules"))
+                expanded += [os.path.join(dp, f) for f in sorted(fn)]
+                if len(expanded) > 5000:
+                    break
+        else:
+            expanded.append(path)
+    for path in sorted(expanded):
+        h.update(os.path.normcase(os.path.abspath(path)).encode("utf-8", "replace") + b"\0")
+        if os.path.isfile(path):
+            try:
+                with io.open(path, "rb") as fh:
+                    h.update(hashlib.sha256(fh.read()).digest())
+            except OSError:
+                h.update(b"unreadable")
+    return {"brief_sha256": sha, "config_hash": cfg.get("_hash"), "version": __version__,
+            "repo": os.path.normcase(os.path.abspath(repo)) if repo else None,
+            "named_sha256": h.hexdigest()}
+
+
+def _raised_reason(e):
+    if isinstance(e, ConsentNeeded):
+        return "not sent: no consent recorded for this seat (approve it with --allow-seat)"
+    if isinstance(e, ProjectConfigRefused):
+        return str(e)
+    return "dispatcher raised: %r" % (e,)
+
+
+def _seat_key(nonce, seat, generations):
+    """The key a seat's token is derived from: the round token, or for a seat run again on a
+    resume a key derived from it and the run number, so the old token no longer passes."""
+    gen = int((generations or {}).get(seat, 0))
+    return nonce if gen == 0 else seat_nonce(nonce, "generation:%d:%s" % (gen, seat))
+
+
+def _round_secret_path(out_dir):
+    """Where a round keeps its answer key (nonce, planted quotes): the state folder, NEVER
+    --out-dir. The seats can read --out-dir (it is often inside --repo), and a seat that finds
+    the quotes there passes the proof of reading without opening a file."""
+    import hashlib
+    key = hashlib.sha256(os.path.normcase(os.path.abspath(out_dir)).encode("utf-8", "replace"))
+    return os.path.join(STATE_DIR, "rounds", key.hexdigest()[:24] + ".json")
+
+
+def _challenge_public(challenge):
+    """The challenge as it may be shown: which lines were asked, never their text."""
+    return [{"file": c.get("file"), "line": c.get("line")} for c in (challenge or [])]
+
+
+def load_checkpoint(out_dir, binding=None):
+    """Seats already answered, or {} when there is nothing to resume. A checkpoint made for a
+    different brief, config or engine version is not reused, and the reason is printed."""
+    data = _read_json(os.path.join(out_dir, CHECKPOINT), {"seats": {}}, strict=True)
+    if binding is not None and data.get("seats"):
+        old = data.get("binding") or {}
+        diff = [k for k in binding if old.get(k) != binding[k]]
+        if diff:
+            print("consult: --resume ignored -- the stored answers were given for a different "
+                  "%s; starting fresh" % ", ".join(diff))
+            return {}
+    return data.get("seats", {})
+
+
+# --------------------------------------------------------------------------------- round
+
+def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
+              resume=False):
+    _rid = uuid.uuid4().hex
+    os.makedirs(out_dir, exist_ok=True)
+    original_brief = os.path.abspath(brief_path)
+    # BEFORE the archiver touches anything: a brief inside --out-dir is a natural layout
+    # and used to be archived away under the round's own feet.
+    brief_path, brief_was_inside = secure_brief(brief_path, out_dir)
+    if brief_was_inside:
+        print("consult: the brief lives inside --out-dir; using a scratch copy so the "
+              "round's archiver cannot move it mid-run")
+    with io.open(brief_path, encoding="utf-8", errors="replace") as _bf:
+        _named_for_binding = brief_named_paths(_bf.read(), repo)
+    binding = round_binding(cfg, brief_path, repo=repo, named=_named_for_binding)
+    try:
+        done = load_checkpoint(out_dir, binding) if resume else {}
+    except StateFileCorrupt as e:
+        raise RoundPreconditionError("--resume: %s; move it aside to start fresh" % e) from e
+    # AN OK ROW IS REUSED ONLY WITH ITS ANSWER ON DISK AND ITS KEY IN THE STATE FOLDER.
+    # The file must hold the very bytes the round wrote (its digest), and the key in the state
+    # folder must be the one the progress file was written under.
+    if resume and done:
+        import hashlib as _hlr
+        _gone = [n for n, r in done.items() if r.get("verdict") == "OK"
+                 and (not r.get("sha256") or _file_sha256(
+                     os.path.join(out_dir, r.get("file") or "-")) != r.get("sha256"))]
+        for n in _gone:
+            print("consult: --resume: %s's answer file %s is missing or changed -- it is asked "
+                  "again" % (n, done[n].get("file")))
+            done.pop(n)
+        if requested:
+            requested = list(requested) + [n for n in _gone if n not in requested]
+        _key = _read_json(_round_secret_path(out_dir), {}).get("nonce")
+        _was = _read_json(os.path.join(out_dir, CHECKPOINT), {}).get("nonce_sha256")
+        if not _key:
+            print("consult: --resume: the round's key is not in the state folder, so the "
+                  "stored answers cannot be checked -- starting fresh")
+            done = {}
+        elif not _was or _was != _hlr.sha256(_key.encode("utf-8")).hexdigest():
+            print("consult: --resume: the key in the state folder is not the one this round "
+                  "was run under -- starting fresh")
+            done = {}
+    if resume and not done:
+        print("consult: --resume asked for, but %s holds no reusable progress -- starting fresh"
+              % CHECKPOINT)
+        # FRESH MEANS FRESH. Carrying on as a resume kept the old seats in the progress file
+        # and restamped them with the NEW binding, so a later --resume reused answers given
+        # to a different brief.
+        resume = False
+    stale_files = []
+    if not resume:
+        with io.open(brief_path, encoding="utf-8", errors="replace") as fh:
+            named = brief_named_files(fh.read(), out_dir)
+        if brief_was_inside:
+            # The round runs from the scratch copy, but the ORIGINAL belongs to the round
+            # directory -- it is committed with the answers so a reader can check what was
+            # asked. A brief never names itself, so without this the archiver moved it into
+            # _archive-01/ (reported 2026-09-24). Keep its top-level entry under out_dir.
+            rel = os.path.relpath(original_brief, os.path.abspath(out_dir))
+            named = set(named) | {rel.replace("\\", "/").split("/")[0]}
+        archived, stale_files = clear_round_dir(out_dir, keep=named)
+        if archived:
+            print("consult: archived a previous round to %s" % archived)
+        if named:
+            print("consult: kept in place because the brief names them: %s"
+                  % ", ".join(sorted(named)))
+        for _name, _err in stale_files:
+            print("consult: WARNING could not archive %r (%s) -- it stays in the round "
+                  "directory and will be read as part of THIS round" % (_name, _err))
+    else:
+        # Resuming reuses the ORIGINAL nonce and challenge, or the seats already on disk
+        # would have been graded against questions this run is not asking.
+        prev = _read_json(_round_secret_path(out_dir), {})
+        if nonce and nonce != prev.get("nonce"):
+            print("consult: --resume keeps the round's own token; --nonce is ignored")
+        nonce = prev.get("nonce")
+        ok_names = [n for n, r in done.items() if r.get("verdict") == "OK"]
+        print("consult: resuming -- %d seat(s) already answered: %s"
+              % (len(ok_names), ", ".join(sorted(ok_names)) or "none"))
+    # 128 bits: its hash is published, so a short token could be recovered offline.
+    nonce = nonce or ("CONSULT-%s" % uuid.uuid4().hex.upper())
+
+    # A Claude seat reached through a redirected gateway is not on a subscription login, and the round
+    # would publish it as an Anthropic seat regardless. Say so before spending the tokens.
+    warn = gateway_warning() if (cfg.get("policy") or {}).get("claude_auth") == "subscription" else ""
+    if warn:
+        print("consult: WARNING %s" % warn)
+
+    # The seats are ASKED to attack the brief, not merely the dispatcher warned. Runs
+    # before the checklist so the checklist reports what the seats will actually read.
+    if cfg.get("reframe", True) and ensure_reframe(brief_path):
+        print("consult: the brief asks for a design but not for an attack on its own framing "
+              "-- appended the REFRAME clause to the seats' copy (--no-reframe skips)")
+
+    # THE BRIEF CHECKLIST -- before dispatch, because after it the quota is spent and the
+    # answers are shaped by whatever was asked. Advisory: it never stops a round.
+    if cfg.get("brief_check", True):
+        try:
+            with io.open(brief_path, encoding="utf-8", errors="replace") as _bf:
+                _gaps = brief_gaps(_bf.read())
+        except OSError:
+            _gaps = []
+        if _gaps:
+            print("consult: the brief does not ask for %d thing(s) brief-craft.md recommends "
+                  "(advisory -- --no-brief-check silences this):" % len(_gaps))
+            for _code, _hint in _gaps:
+                print("   %-13s %s" % (_code, _hint))
+
+    # WHAT THE BRIEF NAMES decides two things: which files the challenge may quote, and which
+    # folders each seat must be able to read. Both are checked BEFORE any seat is contacted.
+    with io.open(brief_path, encoding="utf-8", errors="replace") as _bf:
+        named_paths = brief_named_paths(_bf.read(), repo)
+    outside = [p_ for p_ in named_paths if not (repo and _inside(p_, repo))]
+    extra_read_dirs = sorted({p_ if os.path.isdir(p_) else os.path.dirname(p_) for p_ in outside})
+
+    # THE CHALLENGES ARE DRAWN PER SEAT, after the roster is known (see below): a quote
+    # shared by every seat sat in the first seat's answer file while its peers were still
+    # running, so a peer could pass by reading it.
+
+    answered = set(n for n, r in done.items() if r.get("verdict") == V.OK)
+    roster, meta = build_roster(cfg, requested,
+                                substitute_auth=bool(cfg.get("substitute_auth")),
+                                answered=answered,
+                                may_contact=lambda n: consented(cfg, n))
+    if meta.get("needs_consent"):
+        raise ConsentNeeded(meta["needs_consent"],
+                            [cfg["seats"][n] for n in meta["needs_consent"]], out_dir,
+                            extra_dirs=extra_read_dirs)
+    probe_refusals = write_probe_refusals(out_dir, meta.get("probes"))
+    if meta.get("auth_blocked"):
+        raise SeatAuthNotReady(meta["auth_blocked"])
+
+    # READABILITY PREFLIGHT. A seat that cannot open a file the brief names reviews the brief
+    # alone, and its answer still looks like a review. Claude seats are given each outside
+    # folder (--add-dir); a seat confined to its workspace stops the round here instead.
+    for entry in roster:
+        reads = (cfg["seats"].get(entry["seat"]) or {}).get("reads", "anywhere")
+        if reads == "workspace" and outside:
+            raise RoundPreconditionError(
+                "seat %s can read only inside --repo, and the brief names %d path(s) outside "
+                "it: %s. Pass a --repo that contains them." % (
+                    entry["seat"], len(outside), ", ".join(outside[:5])))
+
+    # CONSENT, per destination, after substitution and before anything is sent.
+    need = [e["seat"] for e in roster if not consented(cfg, e["seat"])]
+    if need:
+        raise ConsentNeeded(need, [cfg["seats"][n] for n in need], out_dir,
+                            extra_dirs=extra_read_dirs)
+
+    # The nonce and challenges belong to the ROUND, so a resume must reuse them.
+    # THE ANSWER KEY IS KEPT OUT OF --out-dir. The progress file there records only which
+    # lines were asked; the nonce and the quote texts live in the state folder.
+    _ck = _read_json(os.path.join(out_dir, CHECKPOINT), {"seats": {}}) if resume else {}
+    _secret = _read_json(_round_secret_path(out_dir), {}) if resume else {}
+    # ONE CHALLENGE PER SEAT, drawn only from files the brief names inside --repo, each seeded
+    # from a key only this process holds, and no line given to two seats. A seat's answer
+    # then carries its own quotes and none of a peer's.
+    challenges = dict(_secret.get("challenges") or {})
+    # A SEAT RUN AGAIN ON A RESUME GETS A NEW TOKEN AND NEW LINES: its earlier answer or
+    # REFUSAL file, still in --out-dir, holds the old ones.
+    generations = dict(_secret.get("generations") or {})
+    used = {k: list(v) for k, v in (_secret.get("used") or {}).items()}
+    with io.open(brief_path, encoding="utf-8", errors="replace") as _bf:
+        _avoid = V._norm_quote(_bf.read())
+    for _e in roster:
+        _s = _e["seat"]
+        # An answered seat keeps exactly what it was graded on -- none drawn after the fact.
+        if _s in answered or (_s in challenges and not resume):
+            continue
+        if _s in challenges:
+            generations[_s] = int(generations.get(_s, 0)) + 1
+            used.setdefault(_s, []).extend([c["file"], c["line"], c["text"]]
+                                           for c in challenges[_s])
+        _taken = set((c["file"], c["line"]) for k, v in challenges.items() if k != _s for c in v)
+        _taken |= set((x[0], x[1]) for x in used.get(_s, []))
+        # The seat's earlier lines are out by TEXT too: the same line elsewhere is the same quote.
+        _avoid_all = "\n".join([_avoid] + [V._norm_quote(c["text"]) for k, v in challenges.items()
+                                           if k != _s for c in v]
+                               + [V._norm_quote(x[2]) for x in used.get(_s, []) if len(x) > 2])
+        challenges[_s] = (build_challenge(repo, seat_nonce(_seat_key(nonce, _s, generations),
+                                                           "challenge:" + _s),
+                                          count=CHALLENGE_COUNT, named=named_paths,
+                                          exclude=_taken, avoid_text=_avoid_all)
+                          if repo else [])
+    _n = [len(challenges.get(_e["seat"]) or []) for _e in roster]
+    _bare = [_e["seat"] for _e in roster if not challenges.get(_e["seat"])
+             and _e["seat"] not in answered]
+    if any(_n) and _bare:
+        print("consult: WARNING no quote could be drawn for %s -- checked by token only, "
+              "which proves the brief was read, not the code" % ", ".join(_bare))
+    if any(_n):
+        print("consult: planted %s verbatim-quote challenge(s) per seat from files the brief "
+              "names (each seat its own lines)" % "/".join(str(x) for x in _n))
+        # A NAMED FILE WITH NO PLANTED LINE IS NOT CHECKED, and the round says so (round 8):
+        # its only lines can be in the brief, too short, or contained in another planted line.
+        _named_rel = sorted({os.path.relpath(p_, repo).replace("\\", "/")
+                             for p_ in named_paths if repo and os.path.isfile(p_)
+                             and _inside(p_, repo)})
+        for _e in roster:
+            _got = {c["file"] for c in (challenges.get(_e["seat"]) or [])}
+            _miss = [f_ for f_ in _named_rel if f_ not in _got]
+            if _got and _miss:
+                print("consult: WARNING %s gets no quote from %s -- reading %s is not checked"
+                      % (_e["seat"], ", ".join(_miss), "it" if len(_miss) == 1 else "them"))
+    elif not repo:
+        print("consult: NO challenge planted (no --repo) -- the nonce proves the brief "
+              "was read, not the code")
+    elif named_paths:
+        # Say WHY: the brief named files, so a silent token-only round would read as a
+        # proof of reading it is not (round 5).
+        print("consult: NO challenge planted -- every usable line of the files the brief names "
+              "is already in the brief (or no line is long enough), so the nonce proves the "
+              "brief was read, not the code")
+    else:
+        print("consult: NO challenge planted -- the brief names no readable source file inside "
+              "--repo, so the nonce proves the brief was read, not the code")
+    os.makedirs(os.path.dirname(_round_secret_path(out_dir)), exist_ok=True)
+    _write_json(_round_secret_path(out_dir), {"nonce": nonce, "challenges": challenges,
+                                              "generations": generations, "used": used,
+                                              "out_dir": os.path.abspath(out_dir)})
+    import hashlib as _hl
+    _ck.pop("nonce", None)
+    _ck.pop("challenge", None)
+    _ck["nonce_sha256"] = _hl.sha256(nonce.encode("utf-8")).hexdigest()
+    _ck["challenges"] = {k: _challenge_public(v) for k, v in challenges.items()}
+    _ck["brief"] = brief_path
+    _ck["binding"] = binding
+    _ck.setdefault("seats", {})
+    _write_json(os.path.join(out_dir, CHECKPOINT), _ck)
+
+    # SEATS RUN IN PARALLEL. They are independent by construction -- that independence is the
+    # whole point of the round -- and each is a network-bound subprocess, so running them
+    # serially just multiplies the wall clock by the number of vendors. Four scoped consults
+    # in parallel took ~75 min in a previous session; the same four serially would have been
+    # most of a working day. Threads are correct here: subprocess.run releases the GIL, and
+    # each seat writes only its own files.
+    results = [None] * len(roster)
+    if len(roster) > 1 and not os.environ.get("CONSULT_SERIAL"):
+        import threading
+        errs = {}
+
+        def _work(idx, entry):
+            prior = done.get(entry["seat"])
+            if prior and prior.get("verdict") == V.OK:
+                results[idx] = dict(prior, seat=entry["seat"], text="", resumed=True,
+                                    display=entry.get("display"))
+                return
+            try:
+                results[idx] = run_seat(cfg, entry["seat"], brief_path,
+                                       _seat_key(nonce, entry["seat"], generations),
+                                       repo=repo, challenge=challenges.get(entry["seat"]),
+                                       extra_read_dirs=extra_read_dirs)
+                results[idx]["substituted_for"] = entry.get("substituted_for")
+                # A seat stopped by an interrupt is not a result: writing it would leave a
+                # "not started" row for a --resume to read as an answer that failed.
+                if _rid in _STOPPED_ROUNDS and results[idx].get("verdict") != V.OK:
+                    return
+                write_seat_result(out_dir, idx + 1, results[idx])
+                checkpoint_seat(out_dir, idx + 1, results[idx])
+            except Exception as e:  # noqa: BLE001 -- a crashed seat is a REFUSAL,
+                errs[idx] = e       # never a silently missing row
+                results[idx] = {"seat": entry["seat"], "provider": entry["provider"],
+                                "display": entry["display"], "verdict": V.CRASHED,
+                                "reason": _raised_reason(e), "text": "",
+                                "chars": 0, "seconds": 0.0, "rc": None,
+                                "raw_stdout": "", "stderr": repr(e)}
+
+        threads = [threading.Thread(target=_work, args=(i, e), daemon=True)
+                   for i, e in enumerate(roster)]
+        for t in threads:
+            t.consult_round = _rid
+            t.start()
+        try:
+            for t in threads:
+                # A bounded join, so Ctrl-C reaches this thread on Windows too.
+                while t.is_alive():
+                    t.join(0.5)
+        except BaseException:
+            n_killed = kill_live_seats(_rid)
+            print("consult: interrupted -- stopped %d running seat process(es)" % n_killed)
+            raise
+    else:
+        for i, entry in enumerate(roster):
+            prior = done.get(entry["seat"])
+            if prior and prior.get("verdict") == V.OK:
+                results[i] = dict(prior, seat=entry["seat"], text="", resumed=True,
+                                  display=entry.get("display"))
+                continue
+            _me = __import__("threading").current_thread()
+            _was = getattr(_me, "consult_round", None)
+            _me.consult_round = _rid
+            try:
+                results[i] = run_seat(cfg, entry["seat"], brief_path,
+                                      _seat_key(nonce, entry["seat"], generations), repo=repo,
+                                      challenge=challenges.get(entry["seat"]),
+                                      extra_read_dirs=extra_read_dirs)
+                results[i]["substituted_for"] = entry.get("substituted_for")
+                write_seat_result(out_dir, i + 1, results[i])
+                checkpoint_seat(out_dir, i + 1, results[i])
+            except Exception as e:  # noqa: BLE001 -- a crashed seat becomes a refusal row, never a missing row
+                # The threaded path has always caught this; the serial path (one seat) did
+                # not, so a single-seat round raised a raw traceback out of run_round.
+                results[i] = {"seat": entry["seat"], "provider": entry["provider"],
+                              "display": entry["display"], "verdict": V.CRASHED,
+                              "reason": _raised_reason(e), "text": "",
+                              "chars": 0, "seconds": 0.0, "rc": None,
+                              "raw_stdout": "", "stderr": repr(e)}
+                write_seat_result(out_dir, i + 1, results[i])
+                checkpoint_seat(out_dir, i + 1, results[i])
+            finally:
+                _me.consult_round = _was
+
+    for i, entry in enumerate(roster, start=1):
+        res = results[i - 1]
+        # A REUSED ANSWER KEEPS THE REQUEST IT WAS GIVEN FOR: crediting it to whatever this
+        # pass's ladder asked for let one substitute fill two requests (round 5). A row from
+        # a progress file older than that records no assignment, and takes this pass's.
+        if not res.get("resumed") or "substituted_for" not in res:
+            res["substituted_for"] = entry.get("substituted_for")
+        # Files were written by the worker the moment each seat answered (see
+        # write_seat_result). Nothing here re-writes them; a resumed seat's file is already
+        # on disk from the earlier run.
+
+    # A RESUME MERGES; IT NEVER DROPS AN ANSWER. Measured 2026-09-28: the
+    # resume's roster held sonnet and opus, grok's re-probe had been skipped because sol walled
+    # the Cursor account, and ROUND.json was rebuilt from the roster alone -- grok's OK row,
+    # still in ROUND-PROGRESS.json and on disk as 03-grok.md, vanished and the round published
+    # one provider instead of two. Every seat that answered OK and is not in this run's roster
+    # (not requested again, or evicted) keeps its row. Failed rows are not carried: the
+    # REFUSAL file on disk is their record, and a merged refusal would read as part of this run.
+    in_roster = set(r["seat"] for r in results if r)
+    for name, prior in sorted(done.items(), key=lambda kv: kv[1].get("idx") or 0):
+        if name in in_roster or prior.get("verdict") != V.OK:
+            continue
+        results.append(dict(prior, seat=name, text="", resumed=True,
+                            display=(cfg["seats"].get(name) or {}).get("display", name)))
+        print("consult: kept %s's earlier answer (%s) -- not re-run on this resume"
+              % (name, prior.get("file")))
+
+    # Before anything else about the round: if several vendors failed in lockstep, say so
+    # loudly. That pattern impersonates a multi-vendor outage and sends the operator to
+    # the vendors for a fault that is on this machine.
+    corr = V.correlated_failure(results)
+    if corr:
+        print("consult: SUSPECT A LOCAL FAULT -- %s" % corr)
+
+    # RECONCILE RESUMED ROWS AGAINST THE CHECKPOINT ON DISK, BEFORE PUBLISHING.
+    #
+    # MEASURED 2026-08-25 in a pilot round:
+    # ROUND.json said sonnet produced 9,504 chars in 243.3s while ROUND-PROGRESS.json and
+    # `01-sonnet.md`'s own header both said 6,952 / 182.7. Sol and grok reconciled exactly;
+    # only the RESUMED row disagreed -- and the archived `_round.log` from the PREVIOUS round
+    # in that same directory reads `sonnet ... 243.3s 9504 chars`. The manifest was publishing
+    # an earlier round's result as this one's.
+    #
+    # A resumed row is `dict(prior, ...)` where `prior` came from the checkpoint read ONCE at
+    # round start. The round then spends ten minutes writing a NEW checkpoint, and nothing
+    # ever compares the two. Making the snapshot fresher would not fix it -- any snapshot can
+    # go stale and the next cause will differ. Comparing at write time does.
+    #
+    # ROUND.json is the artifact a triage reader trusts INSTEAD of the seat files, because it
+    # is the summary. A wrong `chars` there is a silently wrong value in a published artifact
+    # with no test failing: the exact class this skill exists to catch, in its own output.
+    reconciled = []
+    _fresh = load_checkpoint(out_dir)
+    _fresh_key = _read_json(os.path.join(out_dir, CHECKPOINT), {}).get("nonce_sha256")
+    if _fresh and _fresh_key != _hl.sha256(nonce.encode("utf-8")).hexdigest():
+        print("consult: WARNING %s now belongs to another round -- this round's rows are "
+              "published as they ran, not corrected from it" % CHECKPOINT)
+        _fresh = {}
+    for _r in results:
+        if not _r or not _r.get("resumed"):
+            continue                       # a seat that RAN is its own authority
+        _disk = _fresh.get(_r["seat"])
+        if not _disk:
+            continue                       # nothing to reconcile against; guessing is worse
+        _changed = {k: (_r.get(k), _disk.get(k))
+                    for k in ("verdict", "chars", "seconds")
+                    if _disk.get(k) is not None and _r.get(k) != _disk.get(k)}
+        if not _changed:
+            continue
+        reconciled.append({"seat": _r["seat"],
+                           "published": {k: v[0] for k, v in _changed.items()},
+                           "superseded_by_checkpoint": {k: v[1] for k, v in _changed.items()}})
+        _r.update(dict((k, _disk[k]) for k in _changed))
+        print("consult: WARNING %s's resumed row disagreed with %s and was corrected "
+              "from it (%s) -- another round very likely shares this --out-dir"
+              % (_r["seat"], CHECKPOINT,
+                 ", ".join("%s %r->%r" % (k, v[0], v[1]) for k, v in sorted(_changed.items()))))
+
+    ok = [r for r in results if r["verdict"] == V.OK]
+    provs = sorted(countable_providers(cfg, [r["seat"] for r in ok]))
+    # `complete` is measured against what the round ASKED for, so a deliberate one-seat consult
+    # is not perpetually incomplete -- but a default round still needs three vendors, because
+    # that is what the standing requirement asks for.
+    want = meta.get("requested_providers", 3)
+    # ONE ANSWER, ONE REQUEST: a substitute answers the seat it stood in for, not itself too.
+    _ok_for = {r.get("substituted_for") or r["seat"] for r in ok}
+    _owed = [resolve_alias(cfg, x) or x for x in (requested or [])]
+    _owed += [k for k in (meta.get("requested_keys") or []) if k not in _owed]
+    _unanswered = [n for n in _owed if n in cfg["seats"] and n not in _ok_for]
+    meta.update({"answered_seats": len(ok), "answered_providers": provs,
+                 "provider_count": len(provs), "seat_count": len(ok),
+                 "nonce_sha256": _hl.sha256(nonce.encode("utf-8")).hexdigest(),
+                 "brief": brief_path,
+                 # Nothing answered is never complete, whatever was asked (an all-unknown
+                 # request used to ask for 0 providers and so "complete" with 0).
+                 # Seats asked for by name are each owed an answer: counting providers alone
+                 # let `--seats sonnet,opus` finish "complete" with opus failed.
+                 # Counted PER REQUEST: a named seat whose whole ladder failed never became
+                 # a result row, so counting rows let it vanish from the sum.
+                 "unanswered_requested": _unanswered or None,
+                 "complete": bool(ok) and len(provs) >= want
+                             and not meta.get("unknown_asked")
+                             and not _unanswered})
+    # Every seat TRIED, not only those dispatched: "2 seat(s)" where seven were attempted reads
+    # as a small round, not a round that lost five seats before it started. (Round 31.)
+    attempted = len(results) + len([n for n in probe_refusals
+                                    if n not in [r["seat"] for r in results]])
+    label = roster_label(meta)
+    if probe_refusals:
+        label += "  (%d seat(s) attempted; %d failed the pre-round probe: %s)" % (
+            attempted, len(probe_refusals), ", ".join(probe_refusals))
+    manifest = {
+        "generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "label": label,
+        "seats_attempted": attempted,
+        "probe_refusals": probe_refusals,
+        "complete": meta["complete"],
+        "unanswered_requested": meta.get("unanswered_requested"),
+        # A HASH, never the token: every seat's token is keyed on it, and ROUND.json sits in
+        # --out-dir, which slower seats of the next run (or of a resume) can read.
+        "nonce_sha256": meta["nonce_sha256"],
+        "brief": brief_path,
+        "requested_providers": meta.get("requested_providers", 3),
+        "answered_providers": meta.get("answered_providers", []),
+        # Present only when a resumed row had to be corrected against the checkpoint. A
+        # field that is always populated says nothing when it is populated.
+        "reconciled": reconciled or None,
+        # Only present when the archiver could not clear something: a reader of ROUND.json
+        # alone must be able to learn that this directory holds files from another round.
+        "stale_files": [n for n, _e in stale_files] or None,
+        "seats": [{k: r.get(k) for k in
+                   ("seat", "provider", "display", "verdict", "reason", "seconds",
+                    "chars", "substituted_for", "recovery_attempted", "plan_file",
+                    "challenge", "challenge_analysis", "structured", "narration_opener",
+                    "stderr_warning", "exit_warning", "stream_errors", "proof",
+                    "plan_file_warning",
+                    "attempts", "first_attempt_verdict", "served_provider", "resumed")}
+                  for r in results],
+        "probes": meta.get("probes", []),
+        "caller": (cfg.get("_caller") or {}).get("key", "unknown"),
+        "caller_detected_by": (cfg.get("_caller") or {}).get("how", "not detected"),
+        "labels": same_model_label(cfg, (cfg.get("_caller") or {}).get("key", "unknown"),
+                                   [r.get("seat") for r in results]) + (
+            ["AUTH-CHECKED-ONLY probe for %s (login checked, the model was not called before the round)"
+             % ", ".join(p.get("seat") for p in meta.get("probes", []) if p.get("auth_checked_only"))]
+            if any(p.get("auth_checked_only") for p in meta.get("probes", [])) else []),
+        "consult_version": __version__,
+        "config_hash": cfg.get("_hash"),
+        # SIDE ANALYSIS ONLY (user decision 2026-09-24): which seats would have counted had a
+        # real line quoted at the wrong number been forgiven. Never feeds label or complete.
+        "sensitivity": CA.sensitivity(results),
+    }
+    _write_json(os.path.join(out_dir, "ROUND.json"), manifest)
+    for r in results:
+        log_event("seat", seat=r.get("seat"), provider=r.get("provider"),
+                  verdict=r.get("verdict"), seconds=r.get("seconds"), chars=r.get("chars"),
+                  substituted_for=r.get("substituted_for"))
+    log_event("round", complete=manifest["complete"], seats=len(results),
+              answered_providers=manifest.get("answered_providers"),
+              caller=manifest.get("caller"))
+    return manifest, results
+
+
+# ----------------------------------------------------------------------------------- cli
+
+def _print_roster(roster, meta):
+    print(roster_label(meta))
+    for e in roster:
+        sub = ("  (substituted for %s)" % e["substituted_for"]) if e.get("substituted_for") else ""
+        print("  %-12s %-10s %s%s" % (e["seat"], e["provider"], e["display"], sub))
+    for p in meta.get("probes", []):
+        if not p.get("ok", False):
+            print("  x %-12s %-14s %s" % (p.get("seat") or p.get("asked"),
+                                          p.get("verdict") or p.get("status"),
+                                          p.get("reason") or p.get("note", "")))
+
+
+def _seat_list(values):
+    out = []
+    for v in values or []:
+        out += [s.strip() for s in v.split(",") if s.strip()]
+    return out
+
+
+def _consent_gate(cfg, names, out_dir, a):
+    """Record consent given on the command line, then report what is still missing.
+    Returns the names still lacking consent (empty = go)."""
+    allow = {resolve_alias(cfg, n) or n for n in _seat_list(getattr(a, "allow_seat", None))}
+    if getattr(a, "yes", False):
+        allow |= set(names)
+    # A seat named in --allow-seat is approved even when the round did not ask for it: that
+    # is how a substitute is approved ahead of time.
+    names = list(names) + sorted(n for n in allow if n in cfg["seats"] and n not in names)
+    grant = [n for n in names if n in allow and not consented(cfg, n)]
+    if grant:
+        print(disclosure(cfg, grant, out_dir))
+        record_consent(cfg, grant)
+        print("consult: consent recorded for %s" % ", ".join(grant))
+    return [n for n in names if not consented(cfg, n)]
+
+
+def _print_consent_needed(cfg, names, out_dir, extra_dirs=()):
+    print("consult: NOT STARTED -- CONSENT NEEDED. No brief was sent, and nothing at all was "
+          "sent to the seats named below.")
+    print(disclosure(cfg, names, out_dir, extra_dirs))
+    print("consult: to agree, re-run with %s (or --yes for every seat on this roster)."
+          % " ".join("--allow-seat %s" % n for n in names))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="consult")
+    ap.add_argument("--version", action="version", version="consult %s" % __version__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    TIER_HELP = ("how many models look at the work, COUNTING THE CALLING SESSION AS ONE: "
+                 "2 = + one other model (default), 3 = + two other models. Which ones is "
+                 "decided by caller_map in the config, from the caller's model.")
+    CALLER_HELP = ("the model of the session calling consult (opus, sonnet, sol, a model id, ...). "
+                   "Default: $CONSULT_CALLER, else detected from the agent's environment "
+                   "(family only), else unknown -- and the round says so.")
+
+    def caller_args(p):
+        p.add_argument("--caller", "--session-model", dest="caller", help=CALLER_HELP)
+
+    def consent_args(p):
+        p.add_argument("--allow-seat", action="append", metavar="SEAT",
+                       help="agree that SEAT may receive briefs (repeatable or comma-separated); "
+                            "remembered")
+        p.add_argument("--yes", action="store_true",
+                       help="agree for every seat this command would send the brief to")
+
+    p = sub.add_parser("roster"); p.add_argument("--seats"); p.add_argument("--no-probe", action="store_true")
+    p.add_argument("--substitute-auth", action="store_true",
+                   help="let a seat with a login problem fall down the ladder (default: report it)")
+    p.add_argument("--tier", type=int, help=TIER_HELP)
+    caller_args(p)
+    consent_args(p)
+    p = sub.add_parser("probe"); p.add_argument("--seats")
+    consent_args(p)
+    p = sub.add_parser("run")
+    p.add_argument("--seat", required=True); p.add_argument("--brief", required=True)
+    p.add_argument("--out-dir", required=True); p.add_argument("--repo")
+    p.add_argument("--nonce")
+    consent_args(p)
+    p = sub.add_parser("round")
+    p.add_argument("--brief", required=True); p.add_argument("--out-dir", required=True)
+    p.add_argument("--seats"); p.add_argument("--repo"); p.add_argument("--nonce")
+    p.add_argument("--resume", action="store_true",
+                   help="continue a round that was interrupted; keeps seats already answered")
+    p.add_argument("--quick", action="store_true",
+                   help="one seat only (same as the default tier 2)")
+    p.add_argument("--tier", type=int, help=TIER_HELP)
+    caller_args(p)
+    consent_args(p)
+    p.add_argument("--no-reframe", action="store_true",
+                   help="do not append the reframe clause to a design-ish brief")
+    p.add_argument("--no-brief-check", action="store_true",
+                   help="skip the advisory brief-craft checklist printed before dispatch")
+    p.add_argument("--substitute-auth", action="store_true",
+                   help="let a seat with a login problem fall down the ladder instead of "
+                        "stopping the round (default: stop and name the seat)")
+    sub.add_parser("health")
+    sub.add_parser("config", help="show which config files are in force and the merged result")
+
+    a = ap.parse_args(argv)
+    cfg = load_seats()
+    seats = [s.strip() for s in a.seats.split(",")] if getattr(a, "seats", None) else None
+    caller, caller_how = detect_caller(getattr(a, "caller", None))
+    cfg["_caller"] = {"key": caller, "how": caller_how}
+    if getattr(a, "tier", None) is not None:
+        if seats:
+            raise SystemExit("consult: give --seats OR --tier, not both")
+        seats = roster_for_tier(cfg, a.tier, caller)
+
+    if a.cmd == "health":
+        print(json.dumps(load_health(), indent=2))
+        return 0
+
+    if a.cmd == "config":
+        print("config files, in merge order:")
+        for s in cfg.get("_sources", []):
+            print("  %s" % s)
+        print("state directory: %s" % STATE_DIR)
+        print("config hash: %s" % cfg.get("_hash"))
+        print(json.dumps({k: v for k, v in cfg.items() if not k.startswith("_")}, indent=2))
+        return 0
+
+    if a.cmd == "probe":
+        named_only = set(cfg.get("named_only") or [])
+        names = [resolve_alias(cfg, s) or s for s in
+                 (seats or [n for n in cfg["seats"] if n not in named_only and not n.startswith("_")])]
+        # A PROBE IS CONTACT: it sends a test line to the seat's provider. Same consent as a
+        # round, asked before anything is sent.
+        known = [n for n in names if n in cfg["seats"]]
+        missing = _consent_gate(cfg, known, "(nothing is written: a probe sends one test line)", a)
+        if missing:
+            _print_consent_needed(cfg, missing, "(nothing is written: a probe sends one test line)")
+            return 5
+        bad = 0
+        for n in names:
+            if n not in cfg["seats"]:
+                print("? %-12s unknown seat" % n); bad += 1; continue
+            r = probe(cfg, n)
+            extra = "  [auth checked only, no model call]" if r.get("auth_checked_only") else ""
+            print("%s %-12s %-9s %6.1fs  %s%s"
+                  % ("OK " if r["ok"] else "x  ", n, r["provider"], r["seconds"], r["reason"], extra))
+            bad += 0 if r["ok"] else 1
+        return 0 if bad == 0 else 1
+
+    if a.cmd == "roster":
+        if not a.no_probe:
+            _consent_gate(cfg, [k for k in (resolve_alias(cfg, x) or x for x in (seats or [])) if k in cfg["seats"]], "(nothing is written: a probe sends one test line)", a)
+        roster, meta = build_roster(cfg, seats, probe_seats=not a.no_probe,
+                                    substitute_auth=a.substitute_auth,
+                                    may_contact=(None if a.no_probe
+                                                 else (lambda n: consented(cfg, n))))
+        if meta.get("needs_consent"):
+            _print_consent_needed(cfg, meta["needs_consent"],
+                                  "(nothing is written: a probe sends one test line)")
+            return 5
+        print("caller: %s (%s)" % (caller, caller_how))
+        _print_roster(roster, meta)
+        for lab in same_model_label(cfg, caller, [e["seat"] for e in roster]):
+            print("  ! %s" % lab)
+        return 4 if meta.get("auth_blocked") else 0
+
+    if a.cmd == "run":
+        key = resolve_alias(cfg, a.seat)
+        if not key:
+            sys.exit("consult: unknown seat %r" % a.seat)
+        os.makedirs(a.out_dir, exist_ok=True)
+        if _consent_gate(cfg, [key], a.out_dir, a):
+            _print_consent_needed(cfg, [key], a.out_dir)
+            return 5
+        nonce = a.nonce or ("CONSULT-%s" % uuid.uuid4().hex.upper())
+        try:
+            safe_brief, _inside = secure_brief(a.brief, a.out_dir)
+        except RoundPreconditionError as e:
+            print("consult: NOT STARTED -- %s" % e)
+            print("consult: no seat was dispatched; this is not a model or quota failure.")
+            return 3
+        # THE SAME PROOF OF READING AS A ROUND (round 8): without a planted quote, an answer
+        # with the token and no sign of the code passed as OK.
+        challenge = []
+        if a.repo:
+            with io.open(safe_brief, encoding="utf-8", errors="replace") as _bf:
+                _btext = _bf.read()
+            challenge = build_challenge(a.repo, seat_nonce(nonce, "challenge:" + key),
+                                        count=CHALLENGE_COUNT,
+                                        named=brief_named_paths(_btext, a.repo),
+                                        avoid_text=V._norm_quote(_btext))
+            print("consult: planted %d verbatim-quote challenge(s)" % len(challenge)
+                  if challenge else "consult: NO challenge planted -- the token proves the "
+                  "brief was read, not the code")
+        try:
+            r = run_seat(cfg, key, safe_brief, nonce, repo=a.repo, challenge=challenge)
+        except ProjectConfigRefused as e:
+            print("consult: NOT SENT -- %s %s" % (key, e))
+            return 3
+        out = os.path.join(a.out_dir, "%s.md" % key)
+        with io.open(out, "w", encoding="utf-8") as fh:
+            fh.write(r["text"] or "")
+        print("%s %s  %s  %.1fs  %d chars -> %s"
+              % ("OK " if r["verdict"] == V.OK else "x  ", key, r["verdict"],
+                 r["seconds"], r.get("chars", 0), out))
+        if r["verdict"] != V.OK:
+            print("   reason: %s" % r["reason"])
+        return 0 if r["verdict"] == V.OK else 1
+
+    if a.cmd == "round":
+        cfg["brief_check"] = not getattr(a, "no_brief_check", False)
+        cfg["reframe"] = not getattr(a, "no_reframe", False)
+        cfg["substitute_auth"] = getattr(a, "substitute_auth", False)
+        if getattr(a, "quick", False) and not seats:
+            seats = roster_for_tier(cfg, 2, caller)[:1]
+            print("consult: --quick -- ONE seat (%s). Ask for --tier 3 when a published number "
+                  "rides on it." % seats[0])
+        elif not seats:
+            seats = roster_for_tier(cfg, 2, caller)
+            print("consult: tier 2 -- caller %s (%s) -> seat %s" % (caller, caller_how, seats[0]))
+        for lab in same_model_label(cfg, caller, [resolve_alias(cfg, s) or s for s in seats]):
+            print("consult: ! %s" % lab)
+        # Consent given on this command line is recorded before the round checks it; the
+        # round itself checks again after substitution, when the real destinations are known.
+        _consent_gate(cfg, [resolve_alias(cfg, s) or s for s in seats
+                            if (resolve_alias(cfg, s) or s) in cfg["seats"]], a.out_dir, a)
+        try:
+            for _attempt in (1, 2):
+                try:
+                    manifest, _ = run_round(cfg, os.path.abspath(a.brief), a.out_dir,
+                                            requested=seats, repo=a.repo, nonce=a.nonce,
+                                            resume=getattr(a, "resume", False))
+                    break
+                except ConsentNeeded as e:
+                    # --yes approves the seats this round turns out to need (a substitute
+                    # included), says where the brief will go, and starts the round once more.
+                    if getattr(a, "yes", False) and _attempt == 1:
+                        print(disclosure(cfg, e.names, e.out_dir, e.extra_dirs))
+                        record_consent(cfg, e.names)
+                        print("consult: consent recorded for %s (--yes); starting the round"
+                              % ", ".join(e.names))
+                        continue
+                    raise
+        except ConsentNeeded as e:
+            _print_consent_needed(cfg, e.names, e.out_dir, e.extra_dirs)
+            return 5
+        except RoundPreconditionError as e:
+            # Round-level, and said so. The seats were never asked, so nothing here may look
+            # like a vendor problem.
+            print("consult: ROUND NOT STARTED -- %s" % e)
+            print("consult: no seat was dispatched; this is not a model or quota failure.")
+            return 3
+        except SeatAuthNotReady as e:
+            print("consult: ROUND NOT STARTED -- LOGIN NEEDED for %d requested seat(s):"
+                  % len(e.blocked))
+            for b in e.blocked:
+                print("  x %-12s %s" % (b["seat"], b["reason"]))
+            print("consult: not substituted, so the round you asked for is not silently "
+                  "replaced. Log the seat in and re-run, or add --substitute-auth to fall back "
+                  "on purpose.")
+            return 4
+        print(manifest["label"])
+        for lab in manifest.get("labels") or []:
+            print("! %s" % lab)
+        for s in manifest["seats"]:
+            mark = "OK " if s["verdict"] == V.OK else "x  "
+            sub_ = (" (sub for %s)" % s["substituted_for"]) if s.get("substituted_for") else ""
+            print("%s %-12s %-9s %-14s %6.1fs %6d chars%s"
+                  % (mark, s["seat"], s["provider"], s["verdict"],
+                     s["seconds"] or 0, s["chars"] or 0, sub_))
+            if s["verdict"] != V.OK:
+                print("     reason: %s" % s["reason"])
+        if not manifest["complete"]:
+            print("\nROUND INCOMPLETE: %d independent provider(s) reviewed this and the round "
+                  "asked for %d. Refusals are recorded verbatim in the round directory; a seat "
+                  "that could not run is never a skip."
+                  % (len(manifest.get("answered_providers", [])),
+                     manifest.get("requested_providers", 3)))
+        return 0 if manifest["complete"] else 2
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,552 @@
+"""Apply one named mutation to a copy of a consult module. Used by mutate.sh.
+
+Each mutation reverses exactly one guard. If an anchor no longer matches, this exits
+non-zero rather than silently doing nothing -- a mutation that fails to apply and then
+"passes" would be the same false green the guards exist to catch.
+"""
+import io
+import os
+import sys
+
+MUTATIONS = {
+    # --- the false-green gate ---------------------------------------------------------
+    "M1": [("    def finish(verdict, reason):",
+            "    def finish(verdict, reason):\n        return out  # M1")],
+    "M2": [("    for verdict, rx, src in _COMPILED:",
+            "    for verdict, rx, src in []:")],
+    # Anchored on the trailing comment so this targets the MAIN nonce check, not the
+    # identically-worded one inside the proof-of-reading block. The first version matched the
+    # wrong occurrence and reported "0 failures" -- the harness caught it.
+    "M3": [("    # (Grok 4.6, 2026-08-22, wrong-REFUSAL #7.)\n"
+            '    if nonce and nonce.lower() not in (text or "").lower():',
+            "    # (Grok 4.6, 2026-08-22, wrong-REFUSAL #7.)\n    if False:")],
+    "M4": [("            if os.path.getmtime(cand) < started_at:\n                return False",
+            "            if False:\n                return False"),
+           ("            if mt >= started_at and _carries_nonce(p):",
+            "            if True and _carries_nonce(p):")],
+    # --- the 2026-08-22 consult round's findings -------------------------------------
+    "R1": [("            if m.start() > REFUSAL_HEAD_CHARS or len(stripped) > REFUSAL_MAX_CHARS:\n"
+            "                continue",
+            "            if False:\n                continue")],
+    "R3": [('    provs = meta.get("answered_providers")',
+            '    provs = None')],
+    "R4": [('    if meta.get("cli_error"):', "    if False:")],
+    "R5": [("            if os.path.dirname(os.path.realpath(cand)) != plans_real:",
+            "            if False:"),
+           ("            if os.path.getmtime(cand) < started_at:\n                return False",
+            "            if False:\n                return False")],
+    "R6": [("    if not looks_like_review(text):", "    if False:")],
+    # --- round 2 (consult-on-consult) --------------------------------------------
+    "S1": [("            return _carries_nonce(cand)", "            return True"),
+           ("            if mt >= started_at and _carries_nonce(p):",
+            "            if mt >= started_at:")],
+    # Re-anchored 2026-08-25: the narration-shell guard added a third clause to this
+    # condition. The old anchor stopped matching and mutate.sh refused loudly, which is the
+    # behaviour it was built for -- a mutation that silently stops applying would report a
+    # guard as tested when nothing exercises it.
+    "S2": [("            if (len(stripped) >= MIN_REVIEW_CHARS\n"
+            "                    and looks_like_review(text, strong_only=True)\n"
+            "                    and not is_narration_shell(text)):",
+            "            if False:")],
+    "S3": [("    # (Grok 4.6, 2026-08-22, wrong-REFUSAL #7.)\n"
+            '    if nonce and nonce.lower() not in (text or "").lower():',
+            "    # (Grok 4.6, 2026-08-22, wrong-REFUSAL #7.)\n"
+            '    if nonce and nonce not in (text or ""):')],
+    "S4": [("        if assistant:", "        if False:")],
+    "M5": [('    if _strip_noise(text) == "":', '    if (text or "") == "":')],
+    "M6": [("            if isinstance(val, str):\n                return val, meta",
+            "            if False:\n                return val, meta")],
+    # --- round 3: proof of reading replaces the shape heuristics ---------------------
+    # Re-anchored 2026-08-25: the proof-of-reading bypass was extracted into
+    # proof_outranks() so the plan-file recovery path could also reach it, which inverted
+    # the test into an early return. `if True:` now means "never take the bypass", exactly
+    # as `if False:` did against the old shape.
+    "T1": [('        if ch is None or ch["asked"] < 1 or ch["matched"] < ch["asked"]:\n            return None',
+            "        if True:\n            return None")],
+    "T2": [('    if ch is not None and ch["asked"] and (ch["matched"] * 2 <= ch["asked"] or (',
+            "    if False and ((")],
+    "T3": [("            if (len(stripped) >= MIN_REVIEW_CHARS",
+            "            if (True or len(stripped) >= MIN_REVIEW_CHARS")],
+    # Re-anchored 2026-08-25 with T1: the proof-of-reading bypass was extracted into
+    # proof_outranks() so the plan-file path could reach it, and this nonce check lost four
+    # spaces of indent in the move. Same guard, same intent.
+    "T4": [('        if nonce and nonce.lower() not in (text or "").lower():\n'
+            "            return finish(NONCE_MISSING,",
+            "        if False:\n            return finish(NONCE_MISSING,")],
+    # --- resilience: interruption, retry, suspend (2026-08-22 readiness review) -------
+    # U1  answers held in memory until every seat finished -- the original defect
+    "U1": [("                write_seat_result(out_dir, idx + 1, results[idx])\n"
+            "                checkpoint_seat(out_dir, idx + 1, results[idx])",
+            "                pass  # U1")],
+    # U2  a resume archives the very files it is meant to keep
+    # Re-anchored 2026-08-25: clear_round_dir returns (dest, stragglers) now -- a move it
+    # could not complete used to be swallowed -- so the caller unpacks a pair. Same guard:
+    # a resume must not archive the very seats it is meant to keep.
+    # Re-anchored 2026-09-24: the archiver now takes the names the brief protects, read
+    # first inside the same branch.
+    "U2": [("    if not resume:\n        with io.open(brief_path",
+            "    if True:\n        with io.open(brief_path")],
+    # U3  a resume grades old seats against a NEW nonce
+    "U3": [('        nonce = prev.get("nonce")\n', "        pass  # U3\n"),
+           ('    challenges = dict(_secret.get("challenges") or {})', '    challenges = {}')],
+    # U4  no retry at all
+    "U4": [('    if (attempt < max_attempts and res["verdict"] in V.TRANSIENT\n            and not _round_stopping()):',
+            "    if False:")],
+    # U5  a sleeping machine is recorded as a seat that timed out
+    "U5": [("        if suspended:", "        if False:")],
+    # U6  --quick stops saying what the one-seat tier is
+    "U6": [('"consult: --quick -- ONE seat (%s). Ask for --tier 3 when a published number "',
+            '"consult: --quick (%s). "')],
+    # U7  the brief is secured AFTER the archiver -- i.e. not at all (an outside caller)
+    "U7": [("    brief_path, brief_was_inside = secure_brief(brief_path, out_dir)",
+            "    brief_path, brief_was_inside = brief_path, False")],
+    # U8  a round-level precondition failure goes back to looking like a vendor problem
+    "U8": [('            print("consult: no seat was dispatched; this is not a model or quota failure.")',
+            '            pass  # U8')],
+    # --- 2026-08-25: the backgrounding failure ---------------------------------------
+    # V1  the launch failure goes back to hiding inside CRASHED
+    "V1": [("    if launch_failed(returncode, out[\"chars\"], stderr):", "    if False:")],
+    # V2  only the unsigned spelling of the exit status is recognised
+    "V2": [("DLL_INIT_FAILED_EXITS = (3221225794, -1073741502)",
+            "DLL_INIT_FAILED_EXITS = (3221225794,)")],
+    # V3  a seat that DID produce output is also filed as a launch failure (over-wide)
+    "V3": [("    return rc in DLL_INIT_FAILED_EXITS and not (chars or 0)",
+            "    return rc in DLL_INIT_FAILED_EXITS")],
+    # V4  same-vendor failures count as evidence of a local fault (over-wide)
+    "V4": [("        if len(provs) < 2:\n            continue",
+            "        if False:\n            continue")],
+    # --- 2026-08-25: narration wearing a review's clothes (grok-fast, 578.9s / 741 chars) -
+    # W1  the re-routing is gone: a narration shell is blamed on the model again
+    "W1": [("    if is_narration_shell(text):", "    if False:")],
+    # W2  narration with two code spans defeats a MEASURED refusal string again
+    "W2": [("                    and not is_narration_shell(text)):", "                    ):")],
+    # W3  the narration OPENER stops being required -- every unstructured review is a shell
+    "W3": [("    if not _NARRATION.match(stripped):\n        return False",
+            "    if False:\n        return False")],
+    # W4  file:line stops outranking the opener -- a real review that narrates is discarded
+    "W4": [("    if _FILE_LINE.search(stripped):\n        return False",
+            "    if False:\n        return False")],
+    # W5  an explicit all-clear stops outranking the opener -- clean reviews become refusals
+    "W5": [("    return not _ALL_CLEAR.search(stripped)", "    return True")],
+    # W6  ORDERING: the challenge gate pre-empts the narration gate again, so a seat that
+    #     read 1.17M tokens is recorded as having shown "no evidence" it opened the files.
+    "W6": [("    if is_narration_shell(text):",
+            '    if ch is not None and ch["matched"] and is_narration_shell(text):')],
+    # --- the 2026-08-25 FALSE RED: a seat that read the files, refused ------------------
+    # Each of these restores the code EXACTLY as it stood when the live round recorded
+    # Sonnet 5 as CHALLENGE_MISSED 0/2 for quotes that were in the text the gate had just
+    # adopted. The suite was written after that fix had already landed, so these mutations
+    # are how it is watched fail against the real defect rather than merely re-asserting
+    # current behaviour.
+    #
+    # X1: the challenge is scored once, against stdout, and never re-scored after the plan
+    # body is merged. THE LIVE DEFECT.
+    "X1": [("                ch = challenge_result(text, challenge)\n"
+            "                if ch is not None:\n"
+            '                    out["challenge"] = {"asked": ch["asked"], "matched": ch["matched"]}',
+            "                pass  # X1")],
+    # X2: adoption gated on a bare length comparison, so a verbose stdout summary
+    # suppresses a shorter real report. Latent -- NOT what fired live.
+    "X2": [('            if body.strip() and (\n'
+            '                    (nonce and nonce.lower() in body.lower())\n'
+            '                    or len(body.strip()) > out["chars"]):',
+            '            if len(body.strip()) > out["chars"]:')],
+    # X3: the proof-of-reading bypass exists only at the stdout call site, so a seat whose
+    # evidence lives in a plan file can never reach it -- the bypass becomes a property of
+    # the transport instead of the review.
+    "X3": [("                proven_pf = proof_outranks(ch, text)",
+            "                proven_pf = None")],
+    # X4: adoption on a non-empty body ALONE. `_carries_nonce` returns True unconditionally
+    # when `nonce` is falsy, so this adopts any stray .md written into the plans directory
+    # during the run -- including the parent session's.
+    "X4": [('            if body.strip() and (\n'
+            '                    (nonce and nonce.lower() in body.lower())\n'
+            '                    or len(body.strip()) > out["chars"]):',
+            "            if body.strip():")],
+    # --- 2026-08-25: the usage scan's untested failure modes (Z) --------------
+    # Z1  the brief checklist stops speaking at all
+    "Z1": [("    if not text:\n        return []\n    designish =",
+            "    if True:\n        return []\n    designish =")],
+    # Z2  PREMISE fires on a pure defect hunt too -- the noise that trains readers to skip it
+    "Z2": [("        elif design_only and not designish:\n            continue",
+            "        elif False:\n            continue")],
+    # Z7  CLASS fires on every brief, not only fix briefs -- noise that trains readers to skip it
+    "Z7": [("            if not fixish:\n                continue",
+            "            if False:\n                continue")],
+    # Z3  the archiver swallows a failed move again: a stale file reads as part of this round
+    "Z3": [("            stragglers.append((name, str(e)))", "            pass  # Z3")],
+    # Z4  the probe loses its retry -- a 30s network blip costs a whole provider again
+    "Z4": [("PROBE_ATTEMPTS = 2", "PROBE_ATTEMPTS = 1")],
+    # Z5  the probe retries ANY failure, spending a second vendor quota on a quota wall
+    "Z5": [("        if verdict not in V.TRANSIENT:\n            break",
+            "        if False:\n            break")],
+    # Z6  a vendor network drop goes back to reading like a broken local install
+    "Z6": [('    (CRASHED, r"Connection lost, reconnecting", '
+            '"cursor-agent, vendor network drop 2026-08-25"),\n', "")],
+    # --- 2026-08-25: ROUND.json contradicting the files it names (N) ----------------------
+    # N1  the reconciliation never runs: a resumed row is published from the stale snapshot
+    "N1": [('        if not _r or not _r.get("resumed"):\n            continue',
+            "        if True:\n            continue")],
+    # N2  the correction is applied SILENTLY -- one unexplained number swapped for another
+    "N2": [('        reconciled.append({"seat": _r["seat"],', "        _skip = ({"
+            '"seat": _r["seat"],')],
+    # N3  reconciled against the START-OF-ROUND snapshot instead of the checkpoint on disk,
+    #     which is the original defect restated
+    "N3": [("    _fresh = load_checkpoint(out_dir)", "    _fresh = done")],
+    # N4  a seat that RAN is also overwritten from the checkpoint -- the same defect,
+    #     pointed the other way
+    "N4": [('        if not _r or not _r.get("resumed"):', "        if not _r:")],
+    # --- the Claude seat's auth-status probe (test_auth_probe_20260925.py) ---------------
+    # A1  any oauth_token passes, injected or not -- the bec8d9b overcorrection
+    "A1": [("(method == \"oauth_token\" and own_token)", "(method == \"oauth_token\")")],
+    # A2  an API key beside the injected token no longer refuses
+    "A2": [("first_party and not keys and (", "first_party and (")],
+    # A3  back to the 2026-09-24 incident: only `claude.ai` passes, every seat a false red
+    "A3": [("method == \"claude.ai\" or (method == \"oauth_token\" and own_token)",
+            "method == \"claude.ai\"")],
+    # A5  a key the CLI reports only as `apiKeySource` (authMethod unchanged) passes
+    "A5": [("    if st.get(\"apiKeySource\") and st.get(\"apiKeySource\") not in keys:",
+            "    if False:")],
+    # A4  an API key stored AS CLAUDE_CODE_OAUTH_TOKEN passes as a setup-token
+    "A4": [("injected.startswith(\"sk-ant-oat\") and injected == claude_oauth_token()",
+            "injected == claude_oauth_token()")],
+    # --- the dispatch engine ----------------------------------------------------------
+    # E1 is the bug this skill found in ITSELF: decoding a PowerShell redirect as UTF-8.
+    "R2": [("    return (\"Read the file at %s in full and carry out exactly",
+            "    return (\"Include the token \" + str(nonce) + \" and read %s")],
+    "E1": [("    for bom, enc in boms:", "    for bom, enc in []:"),
+           ("    if raw.count(bytes([0])) > len(raw) // 4:", "    if False:")],
+    # E2  the generated .ps1 loses its BOM, so WinPS 5.1 misreads a non-ASCII temp path
+    "E2": [('with io.open(ps1, "w", encoding="utf-8-sig", newline="\\r\\n") as fh:',
+            'with io.open(ps1, "w", encoding="utf-8", newline="\\r\\n") as fh:')],
+    "E3": [("            if len(a) >= 3 and a.lower() in t:\n                return key",
+            "            if True:\n                return key")],
+    "E4": [('    if meta["provider_count"] < want:',
+            "    if False:")],
+    # E5  the API keys join the base allow-list, so a seat that lists nothing carries them
+    "E5": [('    "PATH", "PATHEXT", "HOME",',
+            '    "PATH", "PATHEXT", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "HOME",')],
+    # --- a seat that SAYS it did not review (test_declared_coverage_20261001.py) ----------
+    # D1  the proof-of-reading bypass returns OK again -- an earlier regression
+    "D1": [("        declared = declared_coverage(text)\n        if declared:\n"
+            "            return declared_finish(declared, \"it reproduced",
+            "        declared = None\n        if declared:\n"
+            "            return declared_finish(declared, \"it reproduced")],
+    # D2  the ordinary path's last `return out` stops checking (a round without --repo)
+    "D2": [("    declared = declared_coverage(text)\n    if declared:\n"
+            "        return declared_finish(declared, \"an answer that passed",
+            "    declared = None\n    if declared:\n"
+            "        return declared_finish(declared, \"an answer that passed")],
+    # D3  the broad `I did not review` that took a complete answer skipping unasked extras
+    "D3": [(r'    (PARTIAL_REVIEW, r"\bI did not review (?:items?|questions?|sections?|parts?|areas?) \d",',
+            r'    (PARTIAL_REVIEW, r"\bI did not review\b",')],
+    # D4  code spans are read as the seat's words -- a review quoting this gate is refused
+    "D4": [("    blanked = _CODE_SPAN.sub(lambda m: re.sub(r\"[^\\n]\", \" \", m.group(0)), text)",
+            "    blanked = text")],
+    # D5  a phrase inside double quotes is read as the seat's own declaration
+    "D5": [("            if _inside_double_quotes(lines[n], col):", "            if False:")],
+    # D6  bold markers kept: "I did **not** review items 1, 2 and 4" no longer matches
+    "D6": [("    plain = _BOLD.sub(\"\", blanked)", "    plain = blanked")],
+    # D7  the evidence is the line's first 300 chars again, cut before the phrase
+    "D7": [("            evidence = (\"...\" if a else \"\") + orig[n][a:at + 200].strip()",
+            "            evidence = orig[n].strip()[:300]")],
+    # D8  the column is not mapped back past the dropped bold markers
+    "D8": [("            at = _unbolded_col(blanked_lines[n], col)", "            at = col")],
+    # --- --resume merges (test_resume_merge_20260928.py) --------------------------------
+    # K1  the round-62 defect: answered seats off this run's roster are dropped again
+    "K1": [("    for name, prior in sorted(done.items(), key=lambda kv: kv[1].get(\"idx\") or 0):",
+            "    for name, prior in []:")],
+    # K2  a failed earlier row is merged too, and reads as part of this run
+    "K2": [("        if name in in_roster or prior.get(\"verdict\") != V.OK:",
+            "        if name in in_roster:")],
+    # K3  a seat on the roster is merged a second time
+    "K3": [("    in_roster = set(r[\"seat\"] for r in results if r)", "    in_roster = set()")],
+    # K4  answered seats are probed again -- a probe can evict them or buy a re-review
+    "K4": [("                                answered=answered,\n",
+            "                                answered=(),\n")],
+    # K5  a seat asked for by name is taken as another ask's substitute, so an answered seat
+    #     is placed twice (`--seats sol,opus` after opus answered for sol)
+    "K5": [("            if cand != key and cand in asked_by_name:",
+            "            if False:")],
+    # --- the free seat's environment (test_free_seat_20261006.py) ----------------------
+    # F1  PWD is never pointed at the seat's cwd: opencode works in the caller's folder
+    "F1": [("    if not seat.get(\"pwd_from_cwd\"):\n        return env",
+            "    if True:\n        return env")],
+    # F2  a review run inherits the caller's PWD
+    "F2": [("    env = env_for_cwd(seat, build_env(seat, cfg), cwd)",
+            "    env = build_env(seat, cfg)")],
+    # F3  a probe inherits the caller's PWD
+    "F3": [("        penv = env_for_cwd(seat, env, cwd)", "        penv = env")],
+    # F4  set_env is ignored: opencode refuses to read the brief planted outside the repo
+    "F4": [("    for k, v in (seat.get(\"set_env\") or {}).items():",
+            "    for k, v in {}.items():")],
+    # F5  an opencode error event is dropped again: a 503 reads as the model's prose
+    "F5": [("        if saw_error:\n            # No answer",
+            "        if False:\n            # No answer")],
+    # F6  part.text is not read: every real opencode answer is graded as raw NDJSON again
+    "F6": [("                if not (isinstance(v, str) and v.strip()):\n                    v = part.get(key)\n",
+            "")],
+    # --- the second release review, 2026-12-10 (test_release_hardening_20261210.py) ------
+    # H1  half the planted quotes are enough to skip the review gates again
+    "H1": [('        if ch is None or ch["asked"] < 1 or ch["matched"] < ch["asked"]:\n            return None',
+            '        if ch is None or ch["matched"] < max(1, (ch["asked"] + 1) // 2):\n            return None')],
+    # H2  a failed process with a long answer is a review on length and nonce alone
+    "H2": [('        if ch is None or ch["asked"] < 1 or ch["matched"] < ch["asked"]:\n            return finish(CRASHED, "exit %s: a failed',
+            '        if False:\n            return finish(CRASHED, "exit %s: a failed')],
+    # H3  a stream with no model text is graded on its raw JSON
+    "H3": [('            meta["no_answer_text"] = True\n            return "", meta',
+            '            return raw, meta')],
+    # H4  a JSON answer without its result field is graded on the whole wrapper
+    "H4": [('            meta["no_answer_field"] = field\n            return "", meta',
+            '            return raw, meta')],
+    # H5  the nonce is written into the round folder the seats can read
+    "H5": [('    _ck.pop("nonce", None)', '    _ck["nonce"] = nonce')],
+    # H6  a mismatched --resume carries on as a resume and keeps the old seats
+    "H6": [('        # to a different brief.\n        resume = False', '        # to a different brief.\n        pass')],
+    # H7  the binding forgets --repo
+    "H7": [('"repo": os.path.normcase(os.path.abspath(repo)) if repo else None,', '"repo": None,')],
+    # H8  consent is by name again
+    "H8": [('    return rec.get("fingerprint") == consent_fingerprint(seat, cfg)',
+            '    return True')],
+    # H9  an unapproved seat is probed before consent
+    "H9": [('            if may_contact is not None and not may_contact(cand):', '            if False:')],
+    # H10 a round that named its seats is complete on providers alone
+    "H10": [('                             and not _unanswered})', '                             and True})')],
+    # H11 helper commands ignore the user's env.strip
+    "H11": [('    if cfg is None:\n        cfg = _ACTIVE["cfg"]', '    pass')],
+    # H12 a .ps1 seat that cannot start exits 0
+    "H12": [('        lines.append("  exit 127")', '        lines.append("  exit 0")'),
+            ('        lines.append("  exit 127")', '        lines.append("  exit 0")')],
+    # H13 Ctrl-C leaves the seat's tool running
+    "H13": [('    except BaseException:\n        # Ctrl-C', '    except ValueError:\n        # Ctrl-C')],
+    # H14 the drift probe runs codex with this process's whole environment
+    "H14": [('                           check=False, env=env)', '                           check=False)')],
+    # H15 a stripped PWD is put back for a PWD seat
+    "H15": [('    if "PWD" in stripped:\n        return env', '    if False:\n        return env')],
+    # --- the third release review, 2026-12-10 (test_release_hardening_r3_20261210.py) -----
+    # J1  one challenge for the whole round: every seat gets the same quotes
+    "J1": [('                                          exclude=_taken, avoid_text=_avoid_all)',
+            '                                          exclude=(), avoid_text="")'),
+           ('seat_nonce(_seat_key(nonce, _s, generations),\n                                                           "challenge:" + _s)', 'nonce')],
+    # J2  the round token is published in ROUND.json again
+    "J2": [('        "nonce_sha256": meta["nonce_sha256"],', '        "nonce": nonce,')],
+    # J3  the missing token is spelled out in the reason
+    "J3": [('"the seat\'s planted brief token is absent -- the seat did not read "\n                      "the brief")',
+            '"the planted nonce %r is absent" % nonce)')],
+    # J4  half the quotes pass the ordinary path again
+    "J4": [('(ch["matched"] * 2 <= ch["asked"] or (', '(ch["matched"] * 2 < ch["asked"] or (')],
+    # J5  an OK no longer says what it rests on
+    "J5": [('    out["proof"] = proof_label(ch, nonce)\n    out["repairable"] = False\n    return out\n\n\ndef proof_label',
+            '    out["repairable"] = False\n    return out\n\n\ndef proof_label')],
+    # J6  an unknown exit status counts as a clean one
+    "J6": [('    if returncode != 0:\n', '    if returncode not in (0, None):\n')],
+    # J7  the echo check is exact and ignores short lines again
+    "J7": [('        return " ".join(re.sub(r"^\\s*(?:(?:[>*#-]+|\\d+[.)])\\s*)+", "", ln).split())', '        return ln.strip()')],
+    # J8  a result event in a stream is not read
+    "J8": [('for key in ("text", "content", "message", "result"):', 'for key in ("text", "content", "message"):')],
+    # J9  late stream errors stay in meta and never reach the result
+    "J9": [('    if meta.get("stream_errors"):\n        out["stream_errors"]', '    if False:\n        out["stream_errors"]')],
+    # J10 a named folder is bound by its path only
+    "J10": [('        if os.path.isdir(path):\n            for dp, dn, fn in os.walk(path):', '        if False:\n            for dp, dn, fn in os.walk(path):')],
+    # J11 a named seat with no row is not counted
+    "J11": [('    _owed = [resolve_alias(cfg, x) or x for x in (requested or [])]\n', '    _owed = []\n')],
+    # J12 the fingerprint forgets set_env and friends
+    "J12": [('            "probe_argv": seat.get("probe_argv"), "set_env": seat.get("set_env"),\n', '')],
+    # J13 the probe command contacts a seat without consent
+    "J13": [('        if missing:\n            _print_consent_needed(cfg, missing,', '        if False:\n            _print_consent_needed(cfg, missing,')],
+    # J14 Ctrl-C in a parallel round leaves the seats running
+    "J14": [('            n_killed = kill_live_seats(_rid)', '            n_killed = 0')],
+    # J15 a script shim that sets no exit code is 127 again
+    "J15": [('{ if ($ok) { exit 0 } else { exit 1 } }', '{ exit 127 }')],
+    # J16 the manifest drops proof and warnings
+    "J16": [('                    "stderr_warning", "exit_warning", "stream_errors", "proof",', '                    "stderr_warning",')],
+    # J17 the drift probe contacts a seat without consent (model_drift.py)
+    "J17": [('            if not consult.consented(cfg, n):', '            if False:')],
+    # J19 a seat that says it did not review is filed as a missed challenge, not in its words
+    "J19": [('        if _said:\n', '        if False:\n')],
+    # J18 the drift probe lends the first seat's environment to every seat (model_drift.py)
+    "J18": [('        runner = runners[name]\n', '        runner = runners[seats[0][0]]\n')],
+    # --- the fourth release review, 2026-12-10 (test_release_hardening_r4_20261210.py) -----
+    # P1  a sweep no longer stops new seats from starting
+    "P1": [('            _STOPPED_ROUNDS.add(rid)\n', '            pass\n')],
+    # P2  a killed seat's worker launches its retry anyway
+    "P2": [('            and not _round_stopping()):', '            and True):')],
+    # P3  an exited process is still killed by its (possibly reused) PID
+    "P3": [('    if IS_WINDOWS and proc.poll() is not None:\n        return\n', '')],
+    # P4  run_seat contacts a seat with no consent when called directly
+    "P4": [('    if not consented(cfg, name):\n        raise ConsentNeeded([name], [seat], "(not started)")\n    # The nonce goes',
+            '    # The nonce goes')],
+    # P5  the fingerprint reads no effective destination
+    "P5": [('            "effective": _effective_destination(seat, cfg),\n', '            "effective": None,\n')],
+    # P6  "unset" and "the default URL" are different destinations again
+    "P6": [('            if v == _DEFAULT_URLS.get(k):\n                continue\n', '')],
+    # P7  the round token is short again
+    "P7": [('    nonce = nonce or ("CONSULT-%s" % uuid.uuid4().hex.upper())', '    nonce = nonce or ("CONSULT-%s" % uuid.uuid4().hex[:12].upper())')],
+    # P8  a resumed seat keeps its old token and lines
+    "P8": [('        if _s in answered or (_s in challenges and not resume):', '        if _s in answered or _s in challenges:')],
+    # P9  a resume reuses an OK row whose answer file is gone
+    "P9": [('            done.pop(n)\n', '            pass\n')],
+    # P10 a challenge line may sit in the brief
+    "P10": [('                 and V._norm_quote(t_)[:V._PREFIX] not in (avoid_text or "")]', ']')],
+    # P11 one line per file only: a one-file brief gets one quote
+    "P11": [('    for _pass in range(count):', '    for _pass in range(1):')],
+    # P12 completion ignores implicit requests
+    "P12": [('                    "requested_keys": [k for k, _ in names if k in cfg["seats"]],', '')],
+    # P13 a stream's final result loses to a longer interim message
+    "P13": [('        if finals and not final_error:\n', '        if False:\n')],
+    # P14 a non-terminating Write-Error inside a .ps1 shim counts as success
+    "P14": [('  $ok = $? -and ($Error.Count -eq 0)', '  $ok = $?')],
+    # P15 echo is counted by lines, not characters
+    "P15": [('    return sum(len(ln) for ln in lines if ln in src) / total', '    return sum(1 for ln in lines if ln in src) / float(len(lines))')],
+    # P16 the probe contacts a seat with no consent when called directly
+    "P16": [('    # A probe is contact: the same guard as run_seat, whoever calls it.\n    if not consented(cfg, name):', '    if False:')],
+    # --- the fifth release review, 2026-12-10 (test_release_hardening_r5_20261210.py) -----
+    # Q1  stopping one round stops every round (and probes) in the process
+    "Q1": [('        if rid is not None and rid in _STOPPED_ROUNDS:\n            return "", "consult: the round was',
+            '        if _STOPPED_ROUNDS:\n            return "", "consult: the round was')],
+    # Q2  stopping one round kills another round's seats
+    "Q2": [('        procs = [p for p, r in _LIVE_PROCS.items() if rid is None or r == rid]',
+            '        procs = list(_LIVE_PROCS)')],
+    # Q3  a seat stopped by an interrupt still writes its row
+    "Q3": [('                if _rid in _STOPPED_ROUNDS and results[idx].get("verdict") != V.OK:\n                    return\n', '')],
+    # Q4  dispatch sends without consent
+    "Q4": [('    if not consented(cfg, name):\n        raise ConsentNeeded([name], [seat], "(not sent)")\n', '')],
+    # Q5  the fingerprint misses OPENCODE_CONFIG_DIR
+    # (the user-config fingerprint of round 8 also reads it, so both are removed)
+    "Q5": [('"OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR",', '"OPENCODE_CONFIG",'),
+           ('        d = env.get("OPENCODE_CONFIG_DIR") or os.path.join(', '        d = os.path.join(')],
+    # Q6  variable names are compared case-sensitively
+    "Q6": [('        k = k0.upper() if IS_WINDOWS else k0\n', '        k = k0\n')],
+    # Q7  the fingerprint forgets the working folder
+    "Q7": [('            "cwd": seat.get("cwd"),\n', '')],
+    # Q8  pass_env order counts as a new destination
+    "Q8": [('"pass_env": sorted(seat.get("pass_env") or []),', '"pass_env": seat.get("pass_env"),')],
+    # Q9  an environment that cannot be built matches a consent recorded under the same error
+    "Q9": [('    if "error" in _effective_destination(seat or {}, cfg):\n        return False\n', '')],
+    # Q10 quotes from one file stand for a review of several
+    "Q10": [('ch.get("files", 1) >= 2 and ch.get("files_matched", 0) < 2', 'False')],
+    # Q11 two planted lines share the prefix the scorer matches on
+    "Q11": [('                key = full[:V._PREFIX]', '                key = full')],
+    # Q12 a re-run seat may get its old lines back at new positions
+    "Q12": [('                               + [V._norm_quote(x[2]) for x in used.get(_s, []) if len(x) > 2])', '                               )')],
+    # Q13 an answered seat with no stored challenge is given fresh lines after the fact
+    "Q13": [('        if _s in answered or (_s in challenges and not resume):', '        if _s in challenges and (_s in answered or not resume):')],
+    # Q14 a changed answer file is reused on resume
+    "Q14": [('                     os.path.join(out_dir, r.get("file") or "-")) != r.get("sha256"))]', '                     os.path.join(out_dir, r.get("file") or "-")) is None)]')],
+    # Q15 a key that does not match the progress file is used anyway
+    "Q15": [('        elif not _was or _was != _hlr.sha256(_key.encode("utf-8")).hexdigest():', '        elif False:')],
+    # Q16 a reused answer is credited to this pass's request
+    "Q16": [('        if not res.get("resumed") or "substituted_for" not in res:', '        if True:')],
+    # Q17 a quote nested in a list escapes the echo check
+    "Q17": [('(?:(?:[>*#-]+|\\d+[.)])\\s*)+', '(?:[>*#-]+|\\d+[.)])\\s*')],
+    # Q18 a stream's error result is taken as the answer
+    "Q18": [('            if role == "result" and ev.get("is_error"):', '            if False:')],
+    # Q19 a consent refusal inside a worker reads as a crash
+    "Q19": [('    if isinstance(e, ConsentNeeded):', '    if False:')],
+    # Q20 a token-only round from a brief that quotes its files says the brief named none
+    "Q20": [('    elif named_paths:\n        # Say WHY', '    elif False:\n        # Say WHY')],
+
+    # ---- round 6 (tests/test_release_hardening_r6_20261210.py)
+    # G1  a project's own opencode/codex settings no longer stop the seat
+    "G1": [('    if _pc:\n        if cleanup:', '    if False:\n        if cleanup:')],
+    # G2  a --restricted Claude seat is stopped by settings it never reads
+    "G2": [('    if tool == "claude" and "--restricted" in (seat.get("argv") or []):\n        names = ()\n', '')],
+    # G3  a line contained in another planted line is planted too
+    "G3": [('if any(key in f_ for f_ in seen_full) or any(s_ in full for s_ in seen_text):', 'if key in seen_text:')],
+    # G4  a line whose scored prefix is in the brief is planted
+    "G4": [('V._norm_quote(t_)[:V._PREFIX] not in (avoid_text', 'V._norm_quote(t_) not in (avoid_text')],
+    # G5  interim text is graded after the tool's own failed result
+    "G5": [('        if final_error:\n', '        if False:\n')],
+    # G6  one substitute answer counts for two requests
+    "G6": [('{r.get("substituted_for") or r["seat"] for r in ok}', '{r["seat"] for r in ok} | {r.get("substituted_for") for r in ok}')],
+    # G7  a dropped answer is said to be asked again, and is not
+    "G7": [('            requested = list(requested) + [n for n in _gone if n not in requested]', '            pass')],
+    # G8  a progress file with no key hash is trusted
+    "G8": [('        elif not _was or _was != _hlr', '        elif _was and _was != _hlr')],
+    # G9  a progress file taken over mid-round corrects this round
+    "G9": [('    if _fresh and _fresh_key != _hl.sha256', '    if False and _fresh_key != _hl.sha256')],
+    # G10 a stop discards an answer that had already finished
+    "G10": [(' and results[idx].get("verdict") != V.OK:\n                    return', ':\n                    return')],
+    # ---- round 7 (same file)
+    # G11 the single-seat command lets a refused seat escape as a traceback
+    "G11": [('        except ProjectConfigRefused as e:\n            print("consult: NOT SENT -- %s %s" % (key, e))\n            return 3\n', '        except ZeroDivisionError:\n            return 3\n')],
+    # G12 settings above a linked project are missed
+    "G12": [('    found, d = [], os.path.realpath(cwd)', '    found, d = [], os.path.abspath(cwd)')],
+    # G13 a short line inside the tail of a long one is planted with it
+    "G13": [('if any(key in f_ for f_ in seen_full) or', 'if any(key in f_[:V._PREFIX] for f_ in seen_full) or')],
+    # G14 a success followed by a failed result is graded as the success
+    "G14": [('        if finals and not final_error:\n', '        if finals:\n')],
+    # G15 a probe token inside a CLI error counts as a live seat
+    "G15": [('    if nonce and nonce in (text or "") and not _meta.get("cli_error"):', '    if nonce and nonce in (text or ""):')],
+    # ---- round 8 (tests/test_release_hardening_r8_20261210.py)
+    # B1  the single-seat command plants no file challenge
+    "B1": [('            r = run_seat(cfg, key, safe_brief, nonce, repo=a.repo, challenge=challenge)', '            r = run_seat(cfg, key, safe_brief, nonce, repo=a.repo)')],
+    # B2  a named file left without a planted line goes unsaid
+    "B2": [('            if _got and _miss:', '            if False:')],
+    # B3  the proof does not say how many files the quotes covered
+    "B3": [('        return "quoted %d of %d planted lines from %d of %d file(s) quoted from" % (\n            ch["matched"], ch["asked"], ch.get("files_matched", 0), ch.get("files", 1))', '        return "quoted %d of %d planted lines" % (ch["matched"], ch["asked"])')],
+    # B4  consent ignores the tool's own user config
+    "B4": [('            "user_config": _child_user_config(seat, cfg)}', '            "user_config": {}}')],
+    # B5  consent ignores Codex's own config
+    "B5": [('    elif tool == "codex":\n        paths', '    elif False:\n        paths')],
+    # ---- round 9 (tests/test_release_hardening_r9_20261211.py)
+    # Y1  Codex's config is matched line by line again (misses a multi-line string)
+    "Y1": [('        what = (_codex_routing(text) if tool == "codex"', '        what = ([ln.strip() for ln in text.splitlines() if "base_url" in ln] if tool == "codex"')],
+    # Y2  OpenCode's {file:...} substitution is not followed
+    "Y2": [('                out["file"][ref] = fh.read()', '                out["file"][ref] = None')],
+    # Y3  OpenCode's {env:...} substitution is not followed
+    "Y3": [('            out["env"][ref] = env.get(ref)', '            out["env"][ref] = None')],
+    # Y4  consent reads this process's config folder, not the child's
+    "Y4": [('            "user_config": _child_user_config(seat, cfg)}', '            "user_config": user_config_routing(seat)}')],
+    # Y5  without a TOML reader, Codex's own bookkeeping asks again
+    "Y5": [('        return _codex_routing_text(text)', '        return {"whole_file": text}')],
+    # Y6  without a TOML reader, a multi-line string can hide a routing change
+    "Y6": [("    if '\"\"\"' in text or \"\'\'\'\" in text:\n        return {\"whole_file\": text}\n    kept", '    kept')],
+    # Y7  without a TOML reader, a quoted [header] after an own table stays "own"
+    "Y7": [('            own = (m.group(1) or m.group(2) or m.group(3)) in _CODEX_OWN_TABLES\n        elif ln.lstrip().startswith("["):\n            own = False', '            own = m.group(3) in _CODEX_OWN_TABLES if m.group(3) else own\n        elif False:\n            own = False')],
+}
+
+
+def _assert_no_duplicate_ids():
+    """A duplicate key in MUTATIONS silently DELETES a mutation, and nothing complains.
+
+    MEASURED 2026-08-25: two sessions added mutation groups to this file within minutes of
+    each other and both chose the prefix `X`. Python keeps the last literal for a repeated
+    dict key, so four mutations vanished at import -- no error, no warning, and `mutate.sh`
+    went on printing a green line for the four ids that survived. A harness whose whole
+    purpose is to prove guards are tested had quietly stopped testing four of them.
+
+    This reads the SOURCE rather than the dict, because by the time the dict exists the
+    evidence is gone -- that is the entire failure mode.
+    """
+    import collections
+    import re as _re
+    src = io.open(os.path.abspath(__file__), encoding="utf-8").read()
+    ids = _re.findall(r'^    "([A-Z]+[0-9]+)":', src, _re.M)
+    dupes = sorted(k for k, n in collections.Counter(ids).items() if n > 1)
+    if dupes:
+        sys.exit("DUPLICATE MUTATION ID(S) %s -- each one SILENTLY DELETED a mutation at "
+                 "import. Rename one group to an unused prefix; do not merge them, or a "
+                 "guard loses its only test." % ", ".join(dupes))
+    return len(ids)
+
+
+def main():
+    _assert_no_duplicate_ids()
+    if len(sys.argv) != 3:
+        sys.exit("usage: _mutate_apply.py <MUTATION> <target.py>")
+    name, target = sys.argv[1], sys.argv[2]
+    if name not in MUTATIONS:
+        sys.exit("unknown mutation %s" % name)
+    s = io.open(target, encoding="utf-8").read()
+    for old, new in MUTATIONS[name]:
+        if old not in s:
+            sys.exit("MUTATION %s DID NOT APPLY: anchor moved in %s\n  %r"
+                     % (name, target, old[:90]))
+        s = s.replace(old, new, 1)
+    io.open(target, "w", encoding="utf-8", newline="").write(s)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

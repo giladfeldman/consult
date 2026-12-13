@@ -1,0 +1,85 @@
+---
+name: consult
+description: Get a second opinion from another AI model on risky work (a change, a plan, a claim, an analysis) and bring back what it actually found. Use when the user says consult, second opinion, cross-check, verify with another model, ask another AI, or names Sonnet, Opus, Fable, Haiku, Sol, Luna, Codex or OpenCode. Runs the other model's own command-line tool read-only, proves it read the material, and reports seats that could not run instead of hiding them.
+license: AGPL-3.0-only
+---
+
+# consult
+
+SKILL_DIR: (not set by an installer; use the folder that contains this SKILL.md)
+
+Every command below starts with `SKILL_DIR`. Replace it with the path on the `SKILL_DIR:` line
+above (quote it; it may contain spaces). Use `python3` (or `python` on Windows), Python 3.9+.
+No packages are needed.
+
+## What this skill is for
+
+It sends a written brief to one or more **other** models through their own command-line tools
+(`claude`, `codex`, `opencode`), each in a read-only mode, and checks every answer before it counts:
+a model tool can exit successfully having done nothing, which looks exactly like "reviewed
+everything, found nothing". An answer counts only if the seat echoed a token planted in the brief
+and, when you pass `--repo`, quoted lines from the files under review that it could not have guessed.
+
+What leaves the computer: the brief, and the content of any file a seat opens, go to that seat's
+provider under the user's own login with that tool. The first time a seat would receive a brief,
+consult stops and prints exactly that (exit 5). **Show the user the printed text and ask; only
+re-run with `--allow-seat <name>` (or `--yes`) after the user agrees.** Consent is remembered per seat.
+
+## Tiers (the calling agent counts as one model)
+
+| tier | seats | when |
+|---|---|---|
+| **2** (default) | one other model, chosen from yours | every consult unless the user asks for more |
+| **3** | two other models | the user asks for it, or a published number rides on the answer (offer it; do not run it unasked) |
+
+Tell consult which model you are: `--caller opus` (or `sonnet`, `fable`, `haiku`, `sol`, `luna`, or a
+model id). Without it consult detects only the family (Claude Code or Codex) and labels the round
+`CALLER-UNKNOWN`; a round where a seat is your own model is labelled `SAME-MODEL`, and one where every
+seat is your own provider `SAME-FAMILY`. Report those labels to the user as given. Two seats from one
+provider are "a second model", never "independent vendors".
+
+## How to run one
+
+1. **Write the brief to a file.** Say what to review, name the files by path, ask for each finding as
+   `file:line` with the line quoted, and say "findings: 0" is a fine answer. The brief is most of the
+   yield: [references/brief-craft.md](references/brief-craft.md).
+2. **Do not change the files while it runs.** A moving tree is reviewing code that no longer exists.
+3. **Run the round in the foreground** (a round takes minutes; seats run in parallel):
+   ```
+   python "SKILL_DIR/scripts/consult.py" round --brief <brief file> --out-dir <new folder> --repo <project root> --caller <your model> [--tier 3 | --seats a,b]
+   ```
+   If it was interrupted, run the same command with `--resume`; answers to the same brief are kept.
+4. **Read every answer in full** (`<out-dir>/01-<seat>.md` ...) and `ROUND.json`.
+5. **Report what each seat found, including nothing, and every seat that could not run** (its reason
+   is in `ROUND.json` and in a `.REFUSAL.txt` file). Every finding is a claim to check against the
+   code, not a fact.
+
+Other commands: `roster` (who would run; sends each candidate a one-line connection test, or
+nothing with `--no-probe`), `probe --seats a,b` (is each
+tool signed in and answering), `run --seat s --brief f --out-dir d` (one seat), `health`, `config`
+(which config files are in force), `--version`.
+
+## Exit codes
+
+| code | meaning | what to do |
+|---|---|---|
+| 0 | complete: every requested seat answered and passed the checks (each row's `proof` says what that rests on) | report |
+| 2 | incomplete: fewer providers answered than asked | report what came back and what did not |
+| 3 | not started: a precondition (missing or empty brief, a file the brief names that a seat cannot read) | fix the cause it names |
+| 4 | not started: a requested seat is not signed in | tell the user the one login command; `--substitute-auth` uses the fallback instead |
+| 5 | not started: consent needed for a seat | show the printed disclosure, ask, re-run with `--allow-seat` |
+
+## Rules
+
+- **Exit 0 of a model tool is not evidence**; consult checks length, the planted token, the quoted
+  lines and the tool's own error flags. Never report a seat as having reviewed something it did not.
+- **A seat that could not run is reported, never skipped**, with its verbatim reason.
+- **Read-only is enforced by each tool's flags** in `seats.json`, not by asking the model.
+- If a seat is out of quota or crashed, consult substitutes the next seat on its ladder and says so;
+  the round is labelled `DEGRADED` when that leaves fewer providers.
+
+Details: seats and what each one can read: [references/seats.md](references/seats.md); answers that
+look like a pass but are not: [references/false-greens.md](references/false-greens.md); refusal
+verdicts: [references/refusals.md](references/refusals.md); flags and recovery:
+[references/running.md](references/running.md); your own config file (seat choice, stricter
+login rules, environment): [references/config.md](references/config.md).
