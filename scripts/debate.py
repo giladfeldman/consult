@@ -70,8 +70,8 @@ BLOCKED = "blocked"
 OUTCOME_TEXT = {
     EVIDENCE: "Settled by verified evidence",
     CONSENSUS: "Model consensus (all debaters agree, each citing verified evidence)",
-    PREFERRED: "Preferred-pair recommendation -- a preference, not confirmed by evidence; "
-               "your decision",
+    PREFERRED: "OPINION-BASED preferred-pair recommendation -- a configured preference for "
+               "two models, NOT settled by evidence; your decision",
     DECISION: "Unresolved and critical -- your decision",
     DEFERRED: "Unresolved, routine -- deferred",
     BLOCKED: "Blocked -- a seat gave no valid answer; nothing was decided",
@@ -150,7 +150,7 @@ def load_frame(path):
             raw = fh.read()
         frame = json.loads(raw.decode("utf-8-sig"))
     except (OSError, ValueError) as e:
-        raise FrameError("cannot read the frame %s: %s" % (path, e))
+        raise FrameError("cannot read the frame %s: %s" % (path, e)) from e
     if not isinstance(frame, dict):
         raise FrameError("the frame must be a JSON object")
     q = frame.get("question")
@@ -192,7 +192,7 @@ def load_evidence(paths, max_chars=DEFAULTS["max_evidence_chars"]):
             with io.open(p, "rb") as fh:
                 b = fh.read()
         except OSError as e:
-            raise FrameError("cannot read evidence %s: %s" % (p, e))
+            raise FrameError("cannot read evidence %s: %s" % (p, e)) from e
         try:
             text = b.decode("utf-8-sig")
         except UnicodeDecodeError:
@@ -246,8 +246,11 @@ def _norm_index(lines):
     for ln in lines:
         n = norm(ln)
         starts.append(pos)
-        parts.append(n)
-        pos += len(n) + 1
+        # A blank line adds nothing: joining it would leave a double space that a quote,
+        # whitespace-collapsed by norm(), can never match across (review, 2026-12-18).
+        if n:
+            parts.append(n)
+            pos += len(n) + 1
     return " ".join(parts), starts
 
 
@@ -283,7 +286,7 @@ def check_quote(q, ev_by_id, min_chars=DEFAULTS["min_quote_chars"], cache=None):
     hay, starts = cache[eid]
     found = []
     i = hay.find(needle)
-    while i != -1 and len(found) < 50:
+    while i != -1 and len(found) < 500:   # 50 hid a cited repeat past the 50th (review)
         found.append((_line_at(starts, i), _line_at(starts, i + len(needle) - 1)))
         i = hay.find(needle, i + 1)
     if not found:
@@ -392,6 +395,75 @@ def _match_option(v, options):
     return None
 
 
+MIN_REASONING_CHARS = 40
+MIN_FALSIFIER_CHARS = 20
+_EVID_RX = re.compile(r"\bE(\d+)\b")
+
+
+def check_deterministic(dc, ev_by_id):
+    """The position's `deterministic_check`: what anyone can rerun to settle the claim.
+
+    Code runs ONLY its own safe checks: `count` (how often a literal text occurs in one evidence
+    file, normalised like quotes). A `command` is recorded for a person or the calling agent to
+    run and is NEVER executed here: running model-proposed commands is a security risk. `none`
+    must say why no deterministic check exists. Anything else is `missing`."""
+    if not isinstance(dc, dict):
+        return {"kind": None, "status": "missing", "reason": "no deterministic_check given"}
+    kind = dc.get("kind")
+    if kind == "count":
+        eid = dc.get("evidence")
+        ev = ev_by_id.get(eid) if isinstance(eid, str) else None
+        lit = dc.get("text")
+        if ev is None or not isinstance(lit, str) or len(norm(lit)) < 3:
+            return dict(dc, status="struck", reason="count needs an evidence id and a text of "
+                                                    "at least 3 characters")
+        hay = _norm_index(ev["lines"])[0]
+        got = hay.count(norm(lit))
+        exp = dc.get("expected")
+        if isinstance(exp, bool) or not isinstance(exp, int):
+            return dict(dc, status="struck", reason="no integer expected count", counted=got)
+        if got == exp:
+            return dict(dc, status="verified", reason="", counted=got)
+        return dict(dc, status="struck", reason="counted %d, stated %d" % (got, exp), counted=got)
+    if kind == "command":
+        cmd = dc.get("command")
+        if not isinstance(cmd, str) or not cmd.strip():
+            return dict(dc, status="missing", reason="command kind with no command")
+        return dict(dc, status="proposed", reason="recorded for a person to run; never run by "
+                                                  "consult")
+    if kind == "none":
+        why = dc.get("reason")
+        if isinstance(why, str) and len(why.strip()) >= 10:
+            return dict(dc, status="none", reason=why.strip())
+        return dict(dc, status="missing", reason="kind none needs a reason")
+    return dict(dc, status="missing", reason="unknown kind %r" % (kind,))
+
+
+def assess_evidence(pos):
+    """Evidence, not opinion. A position counts only when it rests on verified evidence AND
+    explains itself: at least one verified quote, reasoning that names the evidence id of a
+    verified quote, and a falsifier. Otherwise it is labelled OPINION, kept and shown, and
+    never counts toward any outcome."""
+    why = []
+    vids = {q.get("evidence") for q in verified(pos.get("quotes"))}
+    if not vids:
+        why.append("no verified quote")
+    reason = (pos.get("reasoning") or "").strip()
+    if len(reason) < MIN_REASONING_CHARS:
+        why.append("reasoning shorter than %d characters" % MIN_REASONING_CHARS)
+    elif not ({"E" + m for m in _EVID_RX.findall(reason)} & vids):
+        why.append("reasoning cites no verified quote's evidence id")
+    if len((pos.get("would_change_my_mind") or "").strip()) < MIN_FALSIFIER_CHARS:
+        why.append("no falsifier (what would change its mind)")
+    if any(isinstance(c, dict) and c.get("status") == "struck" for c in pos.get("calculations") or []):
+        why.append("a calculation it stated was struck by code")
+    if (pos.get("deterministic_check") or {}).get("status") == "struck":
+        why.append("its deterministic check was struck by code")
+    pos["evidence_class"] = "opinion" if why else "evidence"
+    pos["opinion_because"] = why
+    return pos
+
+
 def parse_positions(text, frame, claim_ids, ev_by_id, min_chars, debate_round=False):
     """Parse a debater's answer into {claim_id: position}. A claim with a missing or invalid
     verdict is absent from the result and named in `errors`."""
@@ -426,6 +498,8 @@ def parse_positions(text, frame, claim_ids, ev_by_id, min_chars, debate_round=Fa
             pos["changed_by"] = [check_quote(q, ev_by_id, min_chars, cache) for q in
                                  (r.get("changed_by") if isinstance(r.get("changed_by"), list)
                                   else [])]
+        pos["deterministic_check"] = check_deterministic(r.get("deterministic_check"), ev_by_id)
+        assess_evidence(pos)
         out[c["id"]] = pos
     for cid in claim_ids:
         if cid not in out and not any(e.startswith(cid + ":") for e in errors):
@@ -488,10 +562,11 @@ def verified(quotes):
 def mark_change(prev, pos):
     """Record whether a debater changed verdict, and whether it named verified evidence for
     it. Decided from the verdicts themselves, never from the seat's own say-so."""
+    evidence = pos.get("evidence_class") == "evidence"
     if prev is None:
         pos["changed"] = False
         pos["supported_change"] = None
-        pos["counts"] = True
+        pos["counts"] = evidence
         return pos
     changed = pos["verdict"] != prev["verdict"]
     pos["changed"] = changed
@@ -499,22 +574,31 @@ def mark_change(prev, pos):
     if changed:
         ok = bool(verified(pos.get("changed_by")))
         pos["supported_change"] = ok
-        pos["counts"] = ok
+        pos["counts"] = ok and evidence
+    elif prev.get("changed") and prev.get("supported_change") is False:
+        # An unsupported flip is not forgiven by merely holding the new verdict next round: it
+        # stays flagged, and counts, only once verified evidence for the change is named.
+        ok = bool(verified(pos.get("changed_by")))
+        pos["changed"] = True
+        pos["changed_from"] = prev.get("changed_from")
+        pos["carried"] = True
+        pos["supported_change"] = ok
+        pos["counts"] = ok and evidence
     else:
         pos["supported_change"] = None
-        pos["counts"] = True
+        pos["counts"] = evidence
     return pos
 
 
 def claim_settled(positions, labels):
     """positions: {label: position or None}. Settled = every debater answered validly, all
     agree, each cites verified evidence, and none changed its mind without evidence."""
-    ps = [positions.get(l) for l in labels]
+    ps = [positions.get(lbl) for lbl in labels]
     if any(p is None for p in ps):
         return False
     if len({p["verdict"] for p in ps}) != 1:
         return False
-    return all(p.get("counts", True) and verified(p["quotes"]) for p in ps)
+    return all(p.get("counts", False) and verified(p["quotes"]) for p in ps)
 
 
 def _short(q, n=160):
@@ -525,21 +609,21 @@ def _short(q, n=160):
 def disagreement_question(claim, positions, labels):
     groups = {}
     notes = []
-    for l in labels:
-        p = positions.get(l)
+    for lbl in labels:
+        p = positions.get(lbl)
         if p is None:
-            notes.append("Seat %s gave no valid answer" % l)
+            notes.append("Seat %s gave no valid answer" % lbl)
             continue
-        groups.setdefault(p["verdict"], []).append(l)
+        groups.setdefault(p["verdict"], []).append(lbl)
         if not verified(p["quotes"]):
-            notes.append("Seat %s cites no verified evidence" % l)
+            notes.append("Seat %s cites no verified evidence" % lbl)
         if p.get("changed") and not p.get("supported_change"):
-            notes.append("Seat %s changed its verdict without naming verified evidence" % l)
+            notes.append("Seat %s changed its verdict without naming verified evidence" % lbl)
     sides = []
     for v, ls in groups.items():
         cites = []
-        for l in ls:
-            for q in verified(positions[l]["quotes"])[:2]:
+        for lbl in ls:
+            for q in verified(positions[lbl]["quotes"])[:2]:
                 cites.append('%s l.%s "%s"' % (q.get("evidence"), q.get("found_line"), _short(q, 90)))
         sides.append("Seat%s %s say%s %r%s" % (
             "s" if len(ls) > 1 else "", "+".join(ls), "" if len(ls) > 1 else "s", v,
@@ -560,22 +644,22 @@ def preferred_pair_match(positions, label_seat, pairs, labels):
     """The (pair, verdict) when a configured pair agrees and every other debater holds one
     other verdict. A three-way split, a missing answer, or a pair member whose change of mind
     was unsupported never qualifies."""
-    ps = {l: positions.get(l) for l in labels}
+    ps = {lbl: positions.get(lbl) for lbl in labels}
     if any(p is None for p in ps.values()):
         return None
     if len({p["verdict"] for p in ps.values()}) != 2:
         return None
     for a, b in pairs:
-        la = [l for l in labels if label_seat.get(l) == a]
-        lb = [l for l in labels if label_seat.get(l) == b]
+        la = [lbl for lbl in labels if label_seat.get(lbl) == a]
+        lb = [lbl for lbl in labels if label_seat.get(lbl) == b]
         if len(la) != 1 or len(lb) != 1:
             continue
         pa, pb = ps[la[0]], ps[lb[0]]
-        if not (pa.get("counts", True) and pb.get("counts", True)):
+        if not (pa.get("counts", False) and pb.get("counts", False)):
             continue
         if pa["verdict"] != pb["verdict"]:
             continue
-        others = [ps[l]["verdict"] for l in labels if l not in (la[0], lb[0])]
+        others = [ps[lbl]["verdict"] for lbl in labels if lbl not in (la[0], lb[0])]
         if others and all(v != pa["verdict"] for v in others):
             return (a, b), pa["verdict"]
     return None
@@ -607,11 +691,11 @@ def route_claim(claim, positions, label_seat, ruling, pairs, labels):
 def needs_guard(verdict, positions, label_provider, judge_provider, labels):
     """True when the judge's ruling agrees only with debaters from its own provider, against
     every debater from another provider."""
-    agree = [l for l in labels if positions.get(l) and positions[l]["verdict"] == verdict]
-    if not agree or any(label_provider.get(l) != judge_provider for l in agree):
+    agree = [lbl for lbl in labels if positions.get(lbl) and positions[lbl]["verdict"] == verdict]
+    if not agree or any(label_provider.get(lbl) != judge_provider for lbl in agree):
         return False
-    other = [l for l in labels if label_provider.get(l) != judge_provider and positions.get(l)]
-    return bool(other) and all(positions[l]["verdict"] != verdict for l in other)
+    other = [lbl for lbl in labels if label_provider.get(lbl) != judge_provider and positions.get(lbl)]
+    return bool(other) and all(positions[lbl]["verdict"] != verdict for lbl in other)
 
 
 def guard_concurs(ruling, verdict):
@@ -666,6 +750,14 @@ EVIDENCE_RULES = """## Rules for evidence
 - Give any arithmetic as an expression and its result; a script recomputes it (numbers,
   + - * / ** ( ), sqrt, log, log10, exp, abs, round, min, max).
 - If the evidence cannot settle a claim, say so in your reasoning; do not guess.
+- **Evidence, not opinion.** A position counts only if it has at least one verified quote,
+  reasoning of at least %(reason)d characters that names the evidence id (E1, E2...) of a quote you
+  gave, and a falsifier (`would_change_my_mind`). Anything else is labelled OPINION in the report
+  and never counts toward agreement or any outcome.
+- `deterministic_check`: what anyone can rerun to settle the claim. `{"kind": "count", "evidence":
+  "E1", "text": "<literal>", "expected": 3}` is run by the script (occurrences in that file);
+  `{"kind": "command", "command": "..."}` is shown to a person and never run;
+  `{"kind": "none", "reason": "..."}` when no deterministic check exists.
 """
 
 POSITION_SCHEMA = """{
@@ -674,7 +766,9 @@ POSITION_SCHEMA = """{
      "quotes": [{"evidence": "E1", "line": 12, "text": "<verbatim text from that line>"}],
      "calculations": [{"expression": "12/40*100", "result": 30}],
      "reasoning": "<why the quoted evidence supports the verdict>",
-     "would_change_my_mind": "<what evidence would make you change this verdict>"%(extra)s}
+     "would_change_my_mind": "<what evidence would make you change this verdict>",
+     "deterministic_check": {"kind": "count|command|none", "evidence": "E1", "text": "...",
+                             "expected": 1, "command": "...", "reason": "..."}%(extra)s}
   ]
 }"""
 
@@ -700,7 +794,7 @@ def stage1_brief(frame, evidence, dcfg):
     ]
     if frame.get("context"):
         parts += ["## Context", "", str(frame["context"]).strip(), ""]
-    parts += [claims_md(frame, ids), EVIDENCE_RULES % {"min": dcfg["min_quote_chars"]},
+    parts += [claims_md(frame, ids), EVIDENCE_RULES % {"min": dcfg["min_quote_chars"], "reason": MIN_REASONING_CHARS},
               ANSWER_FORMAT % (POSITION_SCHEMA % {"extra": ""}), evidence_pack_md(evidence)]
     return "\n".join(parts)
 
@@ -711,8 +805,15 @@ def _position_md(label, pos):
     lines = ["- Seat %s: **%s** (confidence: %s)%s" % (
         label, pos["verdict"], pos.get("confidence") or "not stated",
         (" -- changed from %r" % pos["changed_from"]) if pos.get("changed") else "")]
+    if pos.get("evidence_class") == "opinion":
+        lines.append("  - OPINION -- no verified evidence basis (%s); does not count"
+                     % "; ".join(pos.get("opinion_because") or []))
     if pos.get("reasoning"):
         lines.append("  Reasoning: %s" % neutral(pos["reasoning"]).strip())
+    dc = pos.get("deterministic_check") or {}
+    if dc.get("status"):
+        lines.append("  - deterministic check: %s%s" % (dc["status"].upper(), (
+            " -- " + neutral(str(dc.get("reason")))) if dc.get("reason") else ""))
     for q in pos.get("quotes") or []:
         if q.get("status") == "verified":
             lines.append('  - VERIFIED %s line %s: "%s"%s' % (
@@ -738,13 +839,13 @@ def history_md(history, labels, ids, own=None):
     for i, stage in enumerate(history):
         out.append("### %s" % ("First round (independent)" if i == 0 else "Debate round %d" % i))
         for cid in ids:
-            asked = [l for l in labels if cid in (stage.get(l) or {})]
+            asked = [lbl for lbl in labels if cid in (stage.get(lbl) or {})]
             if not asked:
                 continue
             out.append("")
             out.append("**%s**" % cid)
-            for l in asked:
-                out.append(_position_md(l, stage[l][cid]))
+            for lbl in asked:
+                out.append(_position_md(lbl, stage[lbl][cid]))
         out.append("")
     return "\n".join(out)
 
@@ -772,7 +873,7 @@ def debate_brief(frame, evidence, dcfg, label, labels, history, open_ids, questi
               "A change of verdict with no verified quote in `changed_by` is recorded as an "
               "unsupported change and does not count toward agreement. Do not agree merely to "
               "end the debate: a dissent that the evidence supports is valuable and is kept.",
-              "", EVIDENCE_RULES % {"min": dcfg["min_quote_chars"]},
+              "", EVIDENCE_RULES % {"min": dcfg["min_quote_chars"], "reason": MIN_REASONING_CHARS},
               ANSWER_FORMAT % (POSITION_SCHEMA % {
                   "extra": ',\n     "changed_by": [{"evidence": "E1", "line": 12, "text": "..."}]'}),
               evidence_pack_md(evidence)]
@@ -893,7 +994,7 @@ def run_debate(frame, evidence, dcfg, asker, out_dir, seat_provider, state_dir, 
     rng.shuffle(order)
     labels = list(LABELS[:len(order)])
     label_seat = dict(zip(labels, order))
-    label_provider = {l: seat_provider.get(s) for l, s in label_seat.items()}
+    label_provider = {lbl: seat_provider.get(s) for lbl, s in label_seat.items()}
     ev_by_id = {e["id"]: e for e in evidence}
     ids = [c["id"] for c in frame["claims"]]
     by_claim = {c["id"]: c for c in frame["claims"]}
@@ -914,58 +1015,69 @@ def run_debate(frame, evidence, dcfg, asker, out_dir, seat_provider, state_dir, 
         _write_json(os.path.join(out_dir, "debate.json"), record)
 
     def answer_stage(name, briefs, want_ids, debate_round):
-        for l, b in briefs.items():
-            with io.open(os.path.join(out_dir, "%s-brief-%s.md" % (name, l)), "w",
+        for lbl, b in briefs.items():
+            with io.open(os.path.join(out_dir, "%s-brief-%s.md" % (name, lbl)), "w",
                          encoding="utf-8") as fh:
                 fh.write(b)
-        got = asker(name, briefs, {l: label_seat[l] for l in briefs}, None)
+        got = asker(name, briefs, {lbl: label_seat[lbl] for lbl in briefs}, None)
         stage = {"name": name, "answers": {}}
         positions = {}
-        for l in briefs:
-            r = got.get(l) or {"ok": False, "text": "", "reason": "no result"}
-            actual = r.get("seat") or label_seat[l]
-            if actual != label_seat[l]:
+        for lbl in briefs:
+            r = got.get(lbl) or {"ok": False, "text": "", "reason": "no result"}
+            actual = r.get("seat") or label_seat[lbl]
+            if actual != label_seat[lbl]:
                 # A substitute answered: record who really answered, under the same label.
-                label_seat[l] = actual
-                label_provider[l] = r.get("provider") or seat_provider.get(actual)
+                label_seat[lbl] = actual
+                label_provider[lbl] = r.get("provider") or seat_provider.get(actual)
             entry = {"seat": actual, "ok": bool(r.get("ok")), "reason": r.get("reason", "")}
             if r.get("ok"):
-                pos, errs = parse_positions(r.get("text", ""), frame, want_ids[l], ev_by_id, mq,
+                pos, errs = parse_positions(r.get("text", ""), frame, want_ids[lbl], ev_by_id, mq,
                                             debate_round=debate_round)
                 entry["errors"] = errs
             else:
                 pos, errs = {}, ["the seat gave no valid answer: %s" % r.get("reason", "")]
                 entry["errors"] = errs
-            with io.open(os.path.join(out_dir, "%s-answer-%s.md" % (name, l)), "w",
+            with io.open(os.path.join(out_dir, "%s-answer-%s.md" % (name, lbl)), "w",
                          encoding="utf-8") as fh:
                 fh.write(r.get("text") or "")
-            positions[l] = pos
-            stage["answers"][l] = entry
+            positions[lbl] = pos
+            stage["answers"][lbl] = entry
         return stage, positions
 
     # ---- stage 1
     log("consult debate: stage 1 -- %d debaters answer alone" % len(labels))
     b1 = stage1_brief(frame, evidence, dcfg)
-    st, pos1 = answer_stage("stage1", {l: b1 for l in labels}, {l: ids for l in labels}, False)
-    for l in labels:
-        for cid, p in pos1[l].items():
+    st, pos1 = answer_stage("stage1", {lbl: b1 for lbl in labels}, {lbl: ids for lbl in labels}, False)
+    for lbl in labels:
+        for p in pos1[lbl].values():
             mark_change(None, p)
-    history = [{l: dict(pos1[l]) for l in labels}]
-    for l in labels:
+    history = [{lbl: dict(pos1[lbl]) for lbl in labels}]
+    for lbl in labels:
         for cid in ids:
-            history[0][l].setdefault(cid, None)
+            history[0][lbl].setdefault(cid, None)
     st["positions"] = history[0]
     record["stages"].append(st)
     persist()
 
-    current = {cid: {l: history[0][l].get(cid) for l in labels} for cid in ids}
+    current = {cid: {lbl: history[0][lbl].get(cid) for lbl in labels} for cid in ids}
+
+    def duplicate_seats():
+        # A substitute that fell onto a seat already debating makes two labels one model: their
+        # agreement is not independent, so nothing may be labelled consensus or sent to a judge.
+        seen, dup = {}, []
+        for lbl in labels:
+            seen.setdefault(label_seat[lbl], []).append(lbl)
+        for s, ls in seen.items():
+            if len(ls) > 1:
+                dup.append(s)
+        return dup
 
     def still_open(cid):
         # A claim a debater could not answer is not debated: the others would only argue with
         # each other (measured 2026-12-18: two agreeing seats drifted apart in round 2 while the
         # third was out of quota). It ends blocked; --resume asks the missing seat again.
-        return (not claim_settled(current[cid], labels)
-                and all(current[cid][l] is not None for l in labels))
+        return (not claim_settled(current[cid], labels) and not duplicate_seats()
+                and all(current[cid][lbl] is not None for lbl in labels))
     open_ids = [cid for cid in ids if still_open(cid)]
 
     # ---- debate rounds
@@ -974,25 +1086,25 @@ def run_debate(frame, evidence, dcfg, asker, out_dir, seat_provider, state_dir, 
             break
         questions = [disagreement_question(by_claim[c], current[c], labels) for c in open_ids]
         log("consult debate: round %d -- %d open claim(s)" % (rnd, len(open_ids)))
-        briefs = {l: debate_brief(frame, evidence, dcfg, l, labels, history, open_ids, questions,
-                                  rnd) for l in labels}
-        st, posr = answer_stage("round%d" % rnd, briefs, {l: open_ids for l in labels}, True)
+        briefs = {lbl: debate_brief(frame, evidence, dcfg, lbl, labels, history, open_ids, questions,
+                                  rnd) for lbl in labels}
+        st, posr = answer_stage("round%d" % rnd, briefs, {lbl: open_ids for lbl in labels}, True)
         stage_pos = {}
-        for l in labels:
-            stage_pos[l] = {}
+        for lbl in labels:
+            stage_pos[lbl] = {}
             for cid in open_ids:
-                p = posr[l].get(cid)
+                p = posr[lbl].get(cid)
                 if p is not None:
-                    mark_change(current[cid][l], p)
-                    if p["changed"]:
+                    mark_change(current[cid][lbl], p)
+                    if p["changed"] and not p.get("carried"):
                         ledger.append({
-                            "at": _now(), "run_id": run_id, "seat": label_seat[l], "claim": cid,
+                            "at": _now(), "run_id": run_id, "seat": label_seat[lbl], "claim": cid,
                             "kind": "changed_position" if p["supported_change"]
                             else "unsupported_change",
                             "from": p["changed_from"], "to": p["verdict"],
                             "because": [_short(q, 200) for q in verified(p.get("changed_by"))]})
-                stage_pos[l][cid] = p
-                current[cid][l] = p
+                stage_pos[lbl][cid] = p
+                current[cid][lbl] = p
         st["positions"] = stage_pos
         st["questions"] = questions
         history.append(stage_pos)
@@ -1002,25 +1114,32 @@ def run_debate(frame, evidence, dcfg, asker, out_dir, seat_provider, state_dir, 
 
     # ---- struck quotes go to the ledger (every stage)
     for i, stage in enumerate(history):
-        for l in labels:
-            for cid, p in (stage.get(l) or {}).items():
+        for lbl in labels:
+            for cid, p in (stage.get(lbl) or {}).items():
                 for q in (p or {}).get("quotes") or []:
                     if q.get("status") == "struck":
-                        ledger.append({"at": _now(), "run_id": run_id, "seat": label_seat[l],
+                        who = ((record["stages"][i]["answers"].get(lbl) or {}).get("seat")
+                               if i < len(record["stages"]) else None) or label_seat[lbl]
+                        ledger.append({"at": _now(), "run_id": run_id, "seat": who,
                                        "claim": cid, "kind": "struck_quote", "stage": i,
                                        "quote": _short(q, 200), "reason": q.get("reason")})
 
     # ---- outcomes: consensus and blocked by code, the rest to the judge
     outcomes = {}
     for cid in ids:
-        if claim_settled(current[cid], labels):
+        if duplicate_seats():
+            outcomes[cid] = {"outcome": BLOCKED, "verdict": None,
+                             "basis": "debaters %s were answered by the same seat after a "
+                                      "substitution, so they are not independent; nothing was "
+                                      "decided" % ", ".join(duplicate_seats())}
+        elif claim_settled(current[cid], labels):
             v = next(iter(current[cid].values()))["verdict"]
             outcomes[cid] = {"outcome": CONSENSUS, "verdict": v,
                              "basis": "every debater agrees and cites verified evidence"}
-        elif any(current[cid][l] is None for l in labels):
+        elif any(current[cid][lbl] is None for lbl in labels):
             outcomes[cid] = {"outcome": BLOCKED, "verdict": None,
                              "basis": "debater(s) %s gave no valid final answer" % ", ".join(
-                                 label_seat[l] for l in labels if current[cid][l] is None)}
+                                 label_seat[lbl] for lbl in labels if current[cid][lbl] is None)}
     to_judge = [cid for cid in ids if cid not in outcomes]
     rulings = {}
     if to_judge:
@@ -1080,6 +1199,13 @@ def run_debate(frame, evidence, dcfg, asker, out_dir, seat_provider, state_dir, 
                                                    "debaters, and the guard judge (%s) concurred"
                                                    % g_seat)
                         outcomes[cid]["guard"] = "concurred"
+                    elif not g.get("ok") or g_prov == judge_provider:
+                        outcomes[cid] = {"outcome": DECISION, "verdict": None,
+                                         "guard": "unavailable", "provisional": v,
+                                         "basis": "the judge ruled %r siding only with its own "
+                                                  "provider's debaters, and no independent guard "
+                                                  "judge answered (it failed or came from the "
+                                                  "judge's provider)" % v}
                     else:
                         outcomes[cid] = {"outcome": DECISION, "verdict": None, "guard": "refused",
                                          "provisional": v,
@@ -1089,16 +1215,16 @@ def run_debate(frame, evidence, dcfg, asker, out_dir, seat_provider, state_dir, 
     # ---- the overruled go to the ledger
     for cid, o in outcomes.items():
         if o["outcome"] == EVIDENCE:
-            for l in labels:
-                p = current[cid][l]
+            for lbl in labels:
+                p = current[cid][lbl]
                 if p is not None and p["verdict"] != o["verdict"]:
-                    ledger.append({"at": _now(), "run_id": run_id, "seat": label_seat[l],
+                    ledger.append({"at": _now(), "run_id": run_id, "seat": label_seat[lbl],
                                    "claim": cid, "kind": "overruled_by_evidence",
                                    "said": p["verdict"], "settled": o["verdict"]})
     for cid in ids:
         record["claims"][cid] = dict(outcomes[cid], stakes=by_claim[cid]["stakes"],
-                                     final_positions={l: current[cid][l] for l in labels},
-                                     first_positions={l: history[0][l].get(cid) for l in labels})
+                                     final_positions={lbl: current[cid][lbl] for lbl in labels},
+                                     first_positions={lbl: history[0][lbl].get(cid) for lbl in labels})
     record["labels"] = label_seat
     record["label_providers"] = label_provider
     record["status"] = "done"
@@ -1128,7 +1254,7 @@ def report_md(rec):
                                                 rec.get("finished")),
            "", "**Question:** %s" % rec["frame"]["question"], "",
            "Debaters: %s. Judge: %s at %s effort%s." % (
-               ", ".join("Seat %s = %s" % (l, s) for l, s in sorted(lab.items())),
+               ", ".join("Seat %s = %s" % (lbl, s) for lbl, s in sorted(lab.items())),
                (rec.get("judge") or {}).get("seat", rec["config"]["judge"]),
                rec["config"]["judge_effort"],
                ("; guard judge: %s" % rec["guard"]["seat"]) if rec.get("guard") else ""),
@@ -1149,7 +1275,7 @@ def report_md(rec):
     else:
         out += ["## Needs your decision", "", "None.", ""]
     out += ["## Every claim", ""]
-    for cid, c in rec["claims"].items():
+    for cid in rec["claims"]:
         out += _claim_block(rec, cid, by_claim[cid])
     tr = rec.get("track_record") or {}
     if tr:
@@ -1165,19 +1291,41 @@ def report_md(rec):
 
 def _positions_table(rec, c):
     lab = rec["labels"]
-    rows = ["| Seat | Model | First | Final | Changed | Verified quotes | Struck quotes |",
-            "|---|---|---|---|---|---|---|"]
-    for l in sorted(lab):
-        f = (c.get("first_positions") or {}).get(l)
-        p = (c.get("final_positions") or {}).get(l)
+    rows = ["| Seat | Model | First | Final | Basis | Changed | Verified quotes | Struck quotes "
+            "| Deterministic check |", "|---|---|---|---|---|---|---|---|---|"]
+
+    def rank(lbl):
+        # Evidence-backed positions first, opinions after: never side by side as equals.
+        p = (c.get("final_positions") or {}).get(lbl)
+        return (0 if p and p.get("evidence_class") == "evidence" else 1, lbl)
+    for lbl in sorted(lab, key=rank):
+        f = (c.get("first_positions") or {}).get(lbl)
+        p = (c.get("final_positions") or {}).get(lbl)
         ch = "--"
         if p and p.get("changed"):
             ch = "yes, with evidence" if p.get("supported_change") else "yes, NO evidence (flagged)"
-        rows.append("| %s | %s | %s | %s | %s | %d | %d |" % (
-            l, lab[l], (f or {}).get("verdict", "no answer"), (p or {}).get("verdict", "no answer"),
-            ch, len(verified((p or {}).get("quotes"))),
-            len([q for q in (p or {}).get("quotes") or [] if q.get("status") == "struck"])))
+        basis = "--"
+        if p:
+            basis = ("evidence" if p.get("evidence_class") == "evidence"
+                     else "OPINION: " + "; ".join(p.get("opinion_because") or []))
+        dc = (p or {}).get("deterministic_check") or {}
+        rows.append("| %s | %s | %s | %s | %s | %s | %d | %d | %s |" % (
+            lbl, lab[lbl], (f or {}).get("verdict", "no answer"), (p or {}).get("verdict", "no answer"),
+            basis, ch, len(verified((p or {}).get("quotes"))),
+            len([q for q in (p or {}).get("quotes") or [] if q.get("status") == "struck"]),
+            _dc_cell(dc)))
     return rows + [""]
+
+
+def _dc_cell(dc):
+    st = dc.get("status")
+    if not st:
+        return "--"
+    if st == "verified":
+        return "count verified (%s x %r in %s)" % (dc.get("counted"), dc.get("text"), dc.get("evidence"))
+    if st == "proposed":
+        return "proposed, not run: `%s`" % str(dc.get("command")).replace("|", "\\|")[:200]
+    return "%s: %s" % (st, str(dc.get("reason") or "")[:160])
 
 
 def _decision_block(rec, cid, claim):
@@ -1186,24 +1334,25 @@ def _decision_block(rec, cid, claim):
     out = ["### %s -- %s" % (cid, claim["text"]), "",
            "- **Why it comes to you:** %s." % c["basis"]]
     if c["outcome"] == PREFERRED:
-        out.append("- **Provisional recommendation (a preference, not evidence):** `%s`"
-                   % c["verdict"])
+        out.append("- **OPINION-BASED, not evidence.** The provisional recommendation `%s` rests "
+                   "only on a configured preference for two models agreeing; the evidence did not "
+                   "settle it. Decide on the evidence below." % c["verdict"])
     elif c.get("provisional"):
         out.append("- **The judge's ruling, not confirmed by the guard:** `%s`" % c["provisional"])
     groups = {}
-    for l in sorted(lab):
-        p = (c.get("final_positions") or {}).get(l)
+    for lbl in sorted(lab):
+        p = (c.get("final_positions") or {}).get(lbl)
         if p:
-            groups.setdefault(p["verdict"], []).append(l)
+            groups.setdefault(p["verdict"], []).append(lbl)
     out += ["- **What the disagreement is about:** %s"
-            % (" versus ".join("%s (%s)" % (v, ", ".join(lab[l] for l in ls))
+            % (" versus ".join("%s (%s)" % (v, ", ".join(lab[lbl] for lbl in ls))
                                for v, ls in groups.items()) or "no valid answers"), ""]
     for v, ls in groups.items():
-        out.append("**Side `%s`** -- %s" % (v, ", ".join("Seat %s (%s)" % (l, lab[l]) for l in ls)))
-        for l in ls:
-            p = c["final_positions"][l]
+        out.append("**Side `%s`** -- %s" % (v, ", ".join("Seat %s (%s)" % (lbl, lab[lbl]) for lbl in ls)))
+        for lbl in ls:
+            p = c["final_positions"][lbl]
             if p.get("reasoning"):
-                out.append("- %s's reasoning: %s" % (lab[l], p["reasoning"].strip()))
+                out.append("- %s's reasoning: %s" % (lab[lbl], p["reasoning"].strip()))
             for q in verified(p.get("quotes")):
                 out.append("  - evidence: %s" % _quote_line(q))
         out.append("")
@@ -1235,23 +1384,23 @@ def _claim_block(rec, cid, claim):
             out.append("  - deciding evidence: %s" % _quote_line(q))
     out.append("")
     out += _positions_table(rec, c)
-    for l in sorted(lab):
-        p = (c.get("final_positions") or {}).get(l)
+    for lbl in sorted(lab):
+        p = (c.get("final_positions") or {}).get(lbl)
         if p and p.get("changed"):
             if p.get("supported_change"):
                 out.append("- %s changed from `%s` to `%s` because of: %s" % (
-                    lab[l], p["changed_from"], p["verdict"],
+                    lab[lbl], p["changed_from"], p["verdict"],
                     "; ".join(_quote_line(q) for q in verified(p.get("changed_by")))))
             else:
                 out.append("- %s changed from `%s` to `%s` without naming verified evidence "
                            "(possible deference; does not count toward agreement)."
-                           % (lab[l], p["changed_from"], p["verdict"]))
+                           % (lab[lbl], p["changed_from"], p["verdict"]))
         if p and c.get("verdict") and p["verdict"] != c["verdict"]:
             out.append("- Dissent kept -- %s said `%s`: %s" % (
-                lab[l], p["verdict"], (p.get("reasoning") or "").strip()[:600]))
+                lab[lbl], p["verdict"], (p.get("reasoning") or "").strip()[:600]))
         for q in (p or {}).get("quotes") or []:
             if q.get("status") == "struck":
-                out.append('- STRUCK quote from %s: "%s" -- %s' % (lab[l], _short(q, 200),
+                out.append('- STRUCK quote from %s: "%s" -- %s' % (lab[lbl], _short(q, 200),
                                                                    q.get("reason")))
     out.append("")
     return out
@@ -1276,11 +1425,20 @@ def record_decision(out_dir, claim_id, verdict, note=""):
         raise FrameError("the evidence changed since the debate (%s): the debate's outcomes "
                          "no longer apply; run it again" % ", ".join(changed))
     dpath = os.path.join(out_dir, "decisions.json")
-    try:
-        with io.open(dpath, encoding="utf-8") as fh:
-            dec = json.load(fh)
-    except (OSError, ValueError):
-        dec = {"run_id": rec["run_id"], "decisions": []}
+    dec = {"run_id": rec["run_id"], "decisions": []}
+    if os.path.exists(dpath):
+        try:
+            with io.open(dpath, encoding="utf-8") as fh:
+                dec = json.load(fh)
+            if not isinstance(dec, dict) or not isinstance(dec.get("decisions"), list):
+                raise ValueError("not a decisions file")
+        except (OSError, ValueError) as e:
+            raise FrameError("decisions.json is damaged (%s); it was left untouched -- move it "
+                             "aside and record again" % e) from e
+        if dec.get("run_id") != rec["run_id"]:
+            # Decisions made on an earlier debate in this folder do not carry into this one.
+            os.replace(dpath, os.path.join(out_dir, "decisions-%s.json" % dec.get("run_id")))
+            dec = {"run_id": rec["run_id"], "decisions": []}
     row = {"claim": claim_id, "verdict": v, "note": note, "at": _now(),
            "run_id": rec["run_id"],
            "evidence_sha256": {e["id"]: e["sha256"] for e in rec["evidence"]},
@@ -1293,9 +1451,9 @@ def record_decision(out_dir, claim_id, verdict, note=""):
 def decision_ledger_rows(rec, row):
     c = rec["claims"].get(row["claim"]) or {}
     rows = []
-    for l, p in (c.get("final_positions") or {}).items():
+    for lbl, p in (c.get("final_positions") or {}).items():
         if p and p.get("verdict") != row["verdict"]:
-            rows.append({"at": row["at"], "run_id": rec["run_id"], "seat": rec["labels"][l],
+            rows.append({"at": row["at"], "run_id": rec["run_id"], "seat": rec["labels"][lbl],
                          "claim": row["claim"], "kind": "overruled_by_person",
                          "said": p["verdict"], "decided": row["verdict"]})
     return rows

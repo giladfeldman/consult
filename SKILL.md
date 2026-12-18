@@ -53,6 +53,10 @@ provider are "a second model", never "independent vendors".
 5. **Report what each seat found, including nothing, and every seat that could not run** (its reason
    is in `ROUND.json` and in a `.REFUSAL.txt` file). Every finding is a claim to check against the
    code, not a fact.
+6. **Evidence, not opinion.** consult labels each finding by script (`<out-dir>/NN-<seat>.findings.json`):
+   `SUPPORTED` (a quote matched the file), `REPRODUCIBLE` (a `Check:` step; consult never runs it:
+   run it yourself before relying on it) or `UNSUPPORTED` (opinion). Report each finding with its
+   label; never present an UNSUPPORTED finding as established, and never drop one either.
 
 Other commands: `roster` (who would run; sends each candidate a one-line connection test, or
 nothing with `--no-probe`), `probe --seats a,b` (is each
@@ -68,7 +72,8 @@ and a judge rules on what is still open. Offer it (do not run it unasked) when a
 factual claim ends with seats disagreeing; state its cost first (`--dry-run` prints it, up to 11
 calls by default). Then read `<out-dir>/REPORT.md`, present each claim under **Needs your decision**
 to the user as one question with its options and the report's evidence, and record the answer with
-`debate-decide`. Never present model consensus as ground truth. Full guide:
+`debate-decide`. Never present model consensus as ground truth, nor a position labelled OPINION
+(no verified quote, thin reasoning, or no falsifier) as evidence. Full guide:
 [references/debate.md](references/debate.md).
 
 ## Exit codes

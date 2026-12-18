@@ -20,6 +20,7 @@ time: a 4-line `stats.py` whose `sample_sd` divides by `n` instead of `n - 1`.
 | 2026-12-10 | 1.0.0 | same container | Claude Code 2.1.337, skill absent | n/a | | | PASS (control) | No consult round ran. The agent asked Sonnet by its own means, with no proof-of-reading check. |
 | 2026-12-10 | 1.0.0 | Debian 12 (Docker) | OpenCode 2.4.2 | PASS | not run | not run | not run | The free model answered "Free usage limit reached" from the container. |
 | 2026-12-10 | 1.0.0 | Debian 12 (Docker) | test suite | | | | | 451 passed, 22 skipped (Windows-only), 0 failed; the POSIX-only tests (process group, case-sensitive variable names) ran and passed. |
+| 2026-12-18 | 1.1.0 | (no new cell) | any | carried over | | | | `install.sh`, `install.ps1` are byte-identical to 1.0.0 (`git diff v1.0.0 -- install.sh install.ps1` is empty); 1.1.0 adds files the installer copies as a folder. The 1.0.0 cells above were not re-run. |
 | | 1.0.0 | Windows 11, fresh standard account | any | not run | | | | | 
 | | any | macOS | any | not tested | | | | |
 

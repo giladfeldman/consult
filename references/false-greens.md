@@ -1,5 +1,12 @@
 # False greens: how a seat exits 0 having done nothing
 
+## Contents
+<!-- md-toc: generated from this file's headings; edit the headings, not this list -->
+- The checks that decide whether an answer counts
+- The failure modes
+- Not caught by any gate
+- The discipline
+
 Each entry below is a way a model tool returns success while producing no review, so that "reviewed
 everything, found nothing" and "did nothing" look the same. Each was seen, with the tool and date.
 `scripts/validate_output.py` encodes them and `tests/` pins them (see [tests.md](tests.md)). Add a

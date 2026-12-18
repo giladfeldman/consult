@@ -210,7 +210,10 @@ def test_an_answer_finished_before_the_stop_is_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "run_seat", seat)
     out = tmp_path / "o"
     C.run_round(_cfg(), str(brief), str(out), requested=["sonnet", "opus"])
-    assert list(out.glob("*sonnet*")), [p.name for p in out.iterdir()]
+    # The answer file itself (NN-seat.md): a per-finding evidence file (NN-seat.findings.json)
+    # is written for every OK seat even when the answer is discarded, so `*sonnet*` alone is
+    # vacuous and let mutation G10 survive (found by QA 2026-12-18).
+    assert list(out.glob("*sonnet*.md")), [p.name for p in out.iterdir()]
 
 
 # ---------------------------------------------------- round 7 (same classes, missed members)

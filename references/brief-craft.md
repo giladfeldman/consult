@@ -1,5 +1,18 @@
 # Writing the brief
 
+## Contents
+<!-- md-toc: generated from this file's headings; edit the headings, not this list -->
+- Ask for the risk, not the file
+- Brief the class, not only the fix
+- Ask whether the thing should exist
+- Unanimity is not evidence on facts nobody can observe
+- Scope the whole surface, and say so
+- Freeze the tree, pin the commit
+- Captured data: date it and say what the system was doing
+- Structure that works
+- Evidence, not opinion: how each finding is labelled
+- After the answers come back
+
 The brief is most of the yield. The same seats on the same code return noise or nineteen
 reproducible defects depending on what you ask.
 
@@ -114,8 +127,9 @@ READ-ONLY. Do not edit, create or delete any file. Your final message IS the del
 
 ## How to answer
 - Findings only; no summary of what the code does.
-- Each finding: `file:line`, the line quoted, one sentence on the defect, and a CONCRETE failure
-  scenario (inputs -> wrong output). Otherwise it is not a finding.
+- Each finding, numbered: `file:line`; the line(s) it rests on, verbatim, on lines starting `> `;
+  `Why:` the reasoning from that quote; `Wrong if:` what would show it wrong; `Check:` a command or
+  test anyone can rerun, when one exists. A CONCRETE failure scenario (inputs -> wrong output).
 - Treat comments and docstrings as claims to check against the code.
 - "Findings: 0" is a legitimate answer. Say which sections you read and what you looked for.
 - Rank by severity. Be concise.
@@ -124,6 +138,29 @@ READ-ONLY. Do not edit, create or delete any file. Your final message IS the del
 ```
 
 Do not write the verification token yourself; consult adds it to each seat's copy.
+
+## Evidence, not opinion: how each finding is labelled
+
+consult appends an "Evidence, not opinion" clause to every seat's copy of the brief (turn it off
+with `--no-evidence-clause`), and then labels every numbered finding **by script, not by a model**:
+
+| Label | What the script found |
+|---|---|
+| `SUPPORTED` | at least one `> ` quote that matches the cited file (same normalised exact match as debate mode, within 3 lines of the cited line) |
+| `REPRODUCIBLE` | no verified quote, but a `Check:` / `Reproduce:` / `Test:` line with a real step (or a bare `Check:` followed by a fenced block; `none` or `n/a` is not a step). consult **never runs it**: running a model's command is a security risk. You or your agent run it |
+| `UNSUPPORTED` | neither: an opinion. Kept and shown, never dropped |
+
+Flags on any finding: `struck_quote` (a `> ` quote not found in the cited file; the finding can still be SUPPORTED by another quote, and the round line counts these), `quote_far_from_cited_line`, `no_reasoning`
+(no `Why:` of 40+ characters and little prose), `no_falsifier` (no `Wrong if:`). The labels go to
+`NN-seat.findings.json` and to each seat's `evidence` row in `ROUND.json`. They never change a
+seat's verdict.
+
+Text inside a fenced block is neither checked nor counted: put quotes on `> ` lines. Numbered items (`1.`, `### 1.`) are findings; without any, top-level bullets are.
+
+Limits, stated plainly: the match is exact after normalising case, spacing and typographic quotes,
+so a paraphrase does not count; a quote only shows the line exists, not that the reasoning about it
+is right; and a real insight the model did not quote is labelled `UNSUPPORTED`. Read those too:
+the label says what can be checked, not what is true.
 
 ## After the answers come back
 

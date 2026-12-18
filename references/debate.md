@@ -1,5 +1,18 @@
 # Debate mode (`consult debate`)
 
+## Contents
+<!-- md-toc: generated from this file's headings; edit the headings, not this list -->
+- When to use it
+- The frame file
+- Running it
+- What happens
+- Outcomes
+- The report
+- Recording a decision
+- The model-error ledger
+- Configuration
+- Limits
+
 Added in v1.1. Several models debate a set of claims **from evidence**, aim for agreement, a judge
 rules on what they cannot settle, and you get a report of what still needs a person's decision.
 
@@ -58,8 +71,18 @@ Exit codes: 0 done; 2 done but at least one claim blocked (re-run with `--resume
    `min_quote_chars`, is **struck**: it no longer counts, the other seats are shown that it was
    struck, and it is recorded against that model. A real quote cited at the wrong line is kept, with
    the line corrected. Every calculation is recomputed (plain arithmetic only).
+   **Evidence, not opinion.** Each position is then labelled `evidence` or `OPINION`, by code. It
+   is evidence only with at least one verified quote, `reasoning` of at least 40 characters that
+   names the evidence id (`E1`, ...) of a verified quote, and a `would_change_my_mind` of at least
+   20 characters. Otherwise it is OPINION: kept, shown with the reason, ranked below evidence in
+   every table, and it never counts toward any outcome. Each position also carries a
+   `deterministic_check`: `count` (how often a text occurs in one evidence file; **code counts it**
+   and strikes a wrong count), `command` (recorded for a person to run; **consult never runs a
+   model's command**, which would be a security risk), or `none` with a reason. A missing check is
+   shown as missing in the report.
 3. **Disagreement map.** A claim is settled when every debater answered validly, all agree, each
-   cites verified evidence, and none changed its mind without evidence. Each other claim becomes
+   cites verified evidence, each position is evidence rather than opinion, and none changed its
+   mind without evidence. Each other claim becomes
    one precise question naming each side and its quoted lines.
 4. **Debate, at most `max_rounds` rounds.** Each debater gets a fresh context with the evidence,
    every earlier answer under neutral labels (Seat A, B, C; model and vendor names are removed from
@@ -78,7 +101,7 @@ Exit codes: 0 done; 2 done but at least one claim blocked (re-run with `--resume
 |---|---|---|
 | `evidence_resolution` | the judge quoted verified evidence that settles it (and the guard concurred when needed) | settled by evidence |
 | `model_consensus` | every debater agrees and cites verified evidence | agreement, **not** ground truth |
-| `preferred_pair` | a configured pair agrees, every other debater holds one other verdict, the judge assessed the dissent and found no counter-evidence and no critical risk | **a preference**, raised to the person with both sides' evidence; never "confirmed" |
+| `preferred_pair` (**opinion-based**) | a configured pair agrees, every other debater holds one other verdict, the judge assessed the dissent and found no counter-evidence and no critical risk | **a preference**, raised to the person with both sides' evidence; never "confirmed" |
 | `needs_decision` | critical, and neither evidence nor debate settled it (or the guard did not concur) | the person decides |
 | `deferred` | routine, and not settled | listed, not escalated |
 | `blocked` | a debater or the judge gave no valid answer (timeout, malformed, refused) | nothing was decided; re-run with `--resume` |

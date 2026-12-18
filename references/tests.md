@@ -57,6 +57,14 @@ suite on disk is listed here (a test checks that the list is complete):
   substitution, and the config folder the child is given rather than this process's; and
   without a TOML reader (Python < 3.11) Codex's own tables are skipped unless the file has a
   multi-line string, when the whole file decides
+- `test_debate_20261218.py` - `consult debate` (v1.1) on stub seats: the evidence check, routing,
+  the guard, the preferred pair, the report and the decisions
+- `test_findings_evidence_20261218.py` - evidence, not opinion, in a round: each finding labelled
+  SUPPORTED / REPRODUCIBLE / UNSUPPORTED by script, never dropped, a check step never run
+- `test_brief_echo_20261218.py` - a refusal word the seat's CLI echoes back from the brief is not a
+  refusal, while the CLI's own refusal line still is
+- `test_job_kill_20261218.py` - on Windows a timed-out seat's whole tree is stopped through a job
+  object, and a child that cannot be resumed is reported, never left hanging
 - `test_round_20260822.py`, `test_round2_20260822.py`, `test_round3_20260822.py` - round
   orchestration and the proof-of-reading challenge
 - `test_resilience.py` - retries, sleep detection, quick mode
@@ -85,5 +93,5 @@ suite on disk is listed here (a test checks that the list is complete):
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 179 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 250 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

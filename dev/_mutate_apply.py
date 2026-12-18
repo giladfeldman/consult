@@ -512,9 +512,9 @@ MUTATIONS = {
     # L3  a wrong calculation is accepted
     "L3": [('    if abs(got - val) <= tol:', '    if True:')],
     # L4  agreement without verified evidence settles a claim
-    "L4": [('    return all(p.get("counts", True) and verified(p["quotes"]) for p in ps)', '    return all(p.get("counts", True) for p in ps)')],
+    "L4": [('    return all(p.get("counts", False) and verified(p["quotes"]) for p in ps)', '    return all(p.get("counts", False) for p in ps)')],
     # L5  an unsupported change of mind still counts toward agreement
-    "L5": [('    return all(p.get("counts", True) and verified(p["quotes"]) for p in ps)', '    return all(verified(p["quotes"]) for p in ps)')],
+    "L5": [('    return all(p.get("counts", False) and verified(p["quotes"]) for p in ps)', '    return all(verified(p["quotes"]) for p in ps)')],
     # L6  a change of mind needs no verified evidence
     "L6": [('        ok = bool(verified(pos.get("changed_by")))', '        ok = True')],
     # L7  the judge resolves "from evidence" without a verified deciding quote
@@ -528,23 +528,120 @@ MUTATIONS = {
     # L11 a critical unresolved risk does not stop the pair
     "L11": [('            and not ruling["critical_unresolved"]):', '            ):')],
     # L12 the self-preference guard never runs
-    "L12": [('    return bool(other) and all(positions[l]["verdict"] != verdict for l in other)', '    return False')],
+    "L12": [('    return bool(other) and all(positions[lbl]["verdict"] != verdict for lbl in other)', '    return False')],
     # L13 the guard judge always concurs
     "L13": [('    return bool(ruling and ruling["action"] == "resolve" and ruling["can_resolve_from_evidence"]', '    return True or bool(ruling and ruling["action"] == "resolve" and ruling["can_resolve_from_evidence"]')],
     # L14 a claim with a missing debater goes to the judge instead of being blocked
-    "L14": [('        elif any(current[cid][l] is None for l in labels):', '        elif False:')],
+    "L14": [('        elif any(current[cid][lbl] is None for lbl in labels):', '        elif False:')],
     # L15 model names reach the other seats
     "L15": [('    return _MODEL_WORDS.sub("[a model]", text or "")', '    return text or ""')],
     # L16 a decision is recorded against changed evidence
     "L16": [('    if changed:\n        raise FrameError("the evidence changed', '    if False:\n        raise FrameError("the evidence changed')],
     # L17 a pair member whose change of mind was unsupported still counts
-    "L17": [('        if not (pa.get("counts", True) and pb.get("counts", True)):', '        if False:')],
+    "L17": [('        if not (pa.get("counts", False) and pb.get("counts", False)):', '        if False:')],
     # L18 a guard from the judge's own provider (after substitution) confirms
     "L18": [('                    if g_prov != judge_provider and guard_concurs(grul.get(cid), v):', '                    if guard_concurs(grul.get(cid), v):')],
     # L19 a misspelt debate setting is silently ignored
     "L19": [('    if unknown:\n        # A misspelt key would otherwise', '    if False:\n        # A misspelt key would otherwise')],
     # L20 a claim with a missing debater is still debated
-    "L20": [('                and all(current[cid][l] is not None for l in labels))', '                and True)')],
+    "L20": [('                and all(current[cid][lbl] is not None for lbl in labels))', '                and True)')],
+    # ---- v1.1 evidence, not opinion: debate side (tests/test_debate_20261218.py)
+    # L21 a position with no verified quote is evidence
+    "L21": [('    if not vids:\n        why.append("no verified quote")', '    if False:\n        why.append("no verified quote")')],
+    # L22 short reasoning is accepted
+    "L22": [('    if len(reason) < MIN_REASONING_CHARS:', '    if False:')],
+    # L23 reasoning need not cite a verified quote's evidence id
+    "L23": [('    elif not ({"E" + m for m in _EVID_RX.findall(reason)} & vids):', '    elif False:')],
+    # L24 a position with no falsifier is evidence
+    "L24": [('    if len((pos.get("would_change_my_mind") or "").strip()) < MIN_FALSIFIER_CHARS:', '    if False:')],
+    # L25 an opinion counts toward the outcome
+    "L25": [('        pos["counts"] = evidence\n        return pos', '        pos["counts"] = True\n        return pos')],
+    # L26 a model-proposed command is run
+    "L26": [('        return dict(dc, status="proposed", reason=', '        import subprocess as _sp\n        _sp.run(cmd, shell=True, capture_output=True)\n        return dict(dc, status="proposed", reason=')],
+    # L27 a count check passes whatever the count
+    "L27": [('        if got == exp:', '        if True:')],
+    # L28 a preferred-pair outcome no longer says it is opinion-based
+    "L28": [('        out.append("- **OPINION-BASED, not evidence.** The', '        out.append("- **The')],
+    # L29 opinions are ranked level with evidence
+    "L29": [('        return (0 if p and p.get("evidence_class") == "evidence" else 1, lbl)', '        return (0, lbl)')],
+    # L30 a missing deterministic check is not flagged
+    "L30": [('        return {"kind": None, "status": "missing", "reason": "no deterministic_check given"}', '        return {"kind": None, "status": "none", "reason": ""}')],
+    # ---- v1.1 evidence, not opinion: per-finding labels (tests/test_findings_evidence_20261218.py)
+    # C1  a finding with no quote and no check is not labelled an opinion
+    "C1": [('    label = SUPPORTED if ok_quotes else (REPRODUCIBLE if repro else UNSUPPORTED)', '    label = SUPPORTED if ok_quotes else REPRODUCIBLE')],
+    # C2  an invented quote is accepted
+    "C2": [('            else:\n                rec.update(status="struck", reason="not found in %s"', '            else:\n                rec.update(status="verified", found_line=0, reason="not found in %s"')],
+    # C3  a quote shorter than the minimum is checked like any other
+    "C3": [('        if len(needle) < MIN_QUOTE:', '        if False:')],
+    # C4  empty reasoning is not flagged
+    "C4": [('    if not reasoning_ok:\n        flags.append("no_reasoning")', '    if False:\n        flags.append("no_reasoning")')],
+    # C5  a missing falsifier is not flagged
+    "C5": [('    if not falsifier:\n        flags.append("no_falsifier")', '    if False:\n        flags.append("no_falsifier")')],
+    # C6  a reproduction step is not recognised
+    "C6": [('    repro = _repro_step(fl)', '    repro = False')],
+    # C7  only the first finding is labelled
+    "C7": [('    out = [assess_finding(b, files) for b in split_findings(text)]', '    out = [assess_finding(b, files) for b in split_findings(text)[:1]]')],
+    # C8  the clause is appended on every call
+    "C8": [('    if "## Evidence, not opinion" in body:\n        return False', '    if False:\n        return False')],
+    # C9  a round no longer appends the clause to the seats' copy
+    "C9": [('    if cfg.get("evidence_clause", True) and F.ensure_evidence_clause(brief_path):', '    if False:')],
+    # C10 a round no longer labels its answers
+    "C10": [('        _ev = F.analyze(_r.get("text") or "", repo, _named_for_binding)', '        continue')],
+    # ---- findings.py, review round 1 (Sonnet, 2026-12-18)
+    # C11 an inline span shorter than the minimum after normalising is checked anyway
+    "C11": [('        if len(needle) < MIN_QUOTE:\n            continue', '        if False:\n            continue')],
+    # C12 a quote far from its cited line is not flagged
+    "C12": [('    if any(c.get("far") for c in ok_quotes):', '    if False:')],
+    # C13 a heading-style numbered finding is not an item (it is dropped)
+    "C13": [('ITEM_NUM = re.compile(r"^\\s{0,3}(?:#{1,6}\\s+)?(\\d{1,3})', 'ITEM_NUM = re.compile(r"^\\s{0,3}(\\d{1,3})')],
+    # C14 a numbered line inside a fence switches the answer to numbered mode
+    "C14": [('    numbered = any(ITEM_NUM.match(ln) for ln, inf in fl if not inf)', '    numbered = any(ITEM_NUM.match(ln) for ln, inf in fl)')],
+    # C15 a ~~~ fence is not a fence
+    "C15": [('FENCE = re.compile(r"^\\s*(```|~~~)")', 'FENCE = re.compile(r"^\\s*(```)")')],
+    # C16 a `- Why:` bullet starts a new finding
+    "C16": [('        return bool(ITEM_BUL.match(ln)) and not LABEL_BULLET.match(ln)', '        return bool(ITEM_BUL.match(ln))')],
+    # C17 `Test: none` is a reproduction step
+    "C17": [('        if val.strip() and not NO_STEP.match(val):', '        if val.strip():')],
+    # C18 any fenced block is a reproduction step
+    "C18": [('            if nxt and FENCE.match(nxt[0][0]):\n                return True\n    return False', '            if nxt and FENCE.match(nxt[0][0]):\n                return True\n    return any(inf for _l, inf in lines)')],
+    # C19 a leading dot is stripped from a path (.github -> github)
+    "C19": [('        while rel.startswith("./"):\n            rel = rel[2:]', '        rel = rel.lstrip("./")')],
+    # C20 a file:line inside a quote counts as a citation
+    "C20": [('                    for m in FILE_LINE.finditer(prose_txt)] +', '                    for m in FILE_LINE.finditer(block)] +')],
+    # C24 only the first citation of a finding is used to judge "near"
+    "C24": [('        if _near(h, cited):\n            return rel, h, False', '        if False:\n            return rel, h, False')],
+    # C26 a bare `:N` reference is dropped instead of meaning the last named file
+    "C26": [('        rel = rel or last', '        rel = rel')],
+    # C25 a cited range is read as its first line only
+    "C25": [('        hi = int(b) if b and int(b) >= lo else lo', '        hi = lo')],
+    # C21 the summary hides findings with an invented quote
+    "C21": [('    if res["flags"].get("struck_quote"):', '    if False:')],
+    # C23 stacked quote lines from different places are joined into one, so all are struck
+    "C23": [('            out.extend(ln for ln in group if ln.strip())', '            out.append(whole)')],
+    # C22 only the first 50 occurrences are searched
+    "C22": [('MAX_HITS = 500', 'MAX_HITS = 50')],
+    # L31 a blank line leaves a double space a quote can never match across
+    "L31": [('        if n:\n            parts.append(n)\n            pos += len(n) + 1', '        parts.append(n)\n        pos += len(n) + 1')],
+    # L32 only the first 50 occurrences of a quote are searched
+    "L32": [('    while i != -1 and len(found) < 500:', '    while i != -1 and len(found) < 50:')],
+    # L33 two debaters answered by the same seat still count as independent consensus
+    "L33": [('        if duplicate_seats():\n            outcomes[cid]', '        if False:\n            outcomes[cid]')],
+    # L34 an unsupported flip is forgiven when the seat merely holds it next round
+    "L34": [('    elif prev.get("changed") and prev.get("supported_change") is False:', '    elif False:')],
+    # L35 a position whose own code-checked count or calculation was struck is still evidence
+    "L35": [('    if (pos.get("deterministic_check") or {}).get("status") == "struck":\n        why.append("its deterministic check was struck by code")', '    if False:\n        why.append("its deterministic check was struck by code")')],
+    # L36 a malformed evidence id in a deterministic check crashes the debate
+    "L36": [('        ev = ev_by_id.get(eid) if isinstance(eid, str) else None', '        ev = ev_by_id.get(eid)')],
+    # L37 a stage-1 struck quote is booked against the final (substitute) seat
+    "L37": [('                        ledger.append({"at": _now(), "run_id": run_id, "seat": who,', '                        ledger.append({"at": _now(), "run_id": run_id, "seat": label_seat[lbl],')],
+    # L38 a damaged decisions file is silently replaced
+    "L38": [('        except (OSError, ValueError) as e:\n            raise FrameError(', '        except (OSError, ValueError) as e:\n            dec = {"run_id": rec["run_id"], "decisions": []}\n            if False: raise FrameError(')],
+    # L39 an unavailable guard is reported as a refusal
+    "L39": [('                    elif not g.get("ok") or g_prov == judge_provider:', '                    elif False:')],
+    # L40 a position with no labels counts by default
+    "L40": [('    return all(p.get("counts", False) and verified(p["quotes"]) for p in ps)', '    return all(p.get("counts", True) and verified(p["quotes"]) for p in ps)')],
+    # C27 a resumed seat is analysed from an empty text and its findings file overwritten
+    "C27": [('        if _r.get("resumed"):\n            # A kept answer', '        if False:\n            # A kept answer')],
     # ---- v1.1 brief echoed to stderr (tests/test_brief_echo_20261218.py)
     # I1  refusal patterns read the echoed brief again
     "I1": [('    err_own = strip_brief_echo(stderr, source_text, prompt)', '    err_own = stderr')],

@@ -60,6 +60,7 @@ PLANS_DIR = os.path.join(os.path.expanduser("~"), ".claude", "plans")
 sys.path.insert(0, HERE)
 import validate_output as V  # noqa: E402
 import challenge_analysis as CA  # noqa: E402
+import findings as F  # noqa: E402
 
 IS_WINDOWS = os.name == "nt"
 # Never open a console window for a child process on Windows (0 elsewhere: no effect).
@@ -2867,6 +2868,12 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         print("consult: the brief asks for a design but not for an attack on its own framing "
               "-- appended the REFRAME clause to the seats' copy (--no-reframe skips)")
 
+    # EVIDENCE, NOT OPINION (owner, 2026-12-18): every finding is asked to carry a verified quote,
+    # a reproduction step, or to be labelled an opinion. findings.py labels each answer by code.
+    if cfg.get("evidence_clause", True) and F.ensure_evidence_clause(brief_path):
+        print("consult: appended the evidence-not-opinion clause to the seats' copy "
+              "(each finding: path:line, a verbatim '> ' quote, Why:, Wrong if:, Check:)")
+
     # THE BRIEF CHECKLIST -- before dispatch, because after it the quota is spent and the
     # answers are shaped by whatever was asked. Advisory: it never stops a round.
     if cfg.get("brief_check", True):
@@ -3192,6 +3199,26 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     # as a small round, not a round that lost five seats before it started. (Round 31.)
     attempted = len(results) + len([n for n in probe_refusals
                                     if n not in [r["seat"] for r in results]])
+    # PER-FINDING EVIDENCE LABELS. Code checks every `> ` quote against the cited file; a
+    # finding with no verified quote and no reproduction step is labelled UNSUPPORTED (opinion).
+    # Labels only: never a verdict change, never a dropped finding, never a command run.
+    for _i, _r in enumerate(results, start=1):
+        if not _r or _r.get("verdict") != V.OK:
+            continue
+        if _r.get("resumed"):
+            # A kept answer has no text in memory: analysing "" would overwrite its real
+            # findings file with a clean-looking "0 findings".
+            continue
+        try:
+            _ev = F.analyze(_r.get("text") or "", repo, _named_for_binding)
+        except Exception as e:  # noqa: BLE001 -- an analysis bug must not cost the round its answers
+            _r["evidence"] = {"error": repr(e)}
+            continue
+        _r["evidence"] = {"counts": _ev["counts"], "flags": _ev["flags"],
+                          "total": _ev["total"], "summary": F.summary_line(_ev)}
+        _stem = _seat_stem(_i, _r["seat"])
+        _write_json(os.path.join(out_dir, _stem + ".findings.json"), _ev)
+
     label = roster_label(meta)
     if probe_refusals:
         label += "  (%d seat(s) attempted; %d failed the pre-round probe: %s)" % (
@@ -3221,7 +3248,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                     "challenge", "challenge_analysis", "structured", "narration_opener",
                     "stderr_warning", "exit_warning", "stream_errors", "proof",
                     "plan_file_warning",
-                    "attempts", "first_attempt_verdict", "served_provider", "resumed")}
+                    "attempts", "first_attempt_verdict", "served_provider", "resumed",
+                    "evidence")}
                   for r in results],
         "probes": meta.get("probes", []),
         "caller": (cfg.get("_caller") or {}).get("key", "unknown"),
@@ -3322,6 +3350,7 @@ def make_debate_asker(cfg, out_dir, repo=None, yes=False, resume=False):
             c2 = dict(cfg)
             c2["reframe"] = False
             c2["brief_check"] = False
+            c2["evidence_clause"] = False    # debate briefs carry their own evidence rules
             if effort:
                 c2["effort"] = dict(cfg.get("effort") or {})
                 c2["effort"][seat] = effort
@@ -3357,7 +3386,7 @@ def make_debate_asker(cfg, out_dir, repo=None, yes=False, resume=False):
             _write_json(cache, res)
             results[label] = res
 
-        threads = [threading.Thread(target=one, args=(l,), daemon=True) for l in briefs]
+        threads = [threading.Thread(target=one, args=(lbl,), daemon=True) for lbl in briefs]
         for t in threads:
             t.start()
         try:
@@ -3485,6 +3514,8 @@ def main(argv=None):
     p.add_argument("--seat", required=True); p.add_argument("--brief", required=True)
     p.add_argument("--out-dir", required=True); p.add_argument("--repo")
     p.add_argument("--nonce")
+    p.add_argument("--no-evidence-clause", action="store_true",
+                   help="do not append the evidence-not-opinion clause (labels are still computed)")
     consent_args(p)
     p = sub.add_parser("round")
     p.add_argument("--brief", required=True); p.add_argument("--out-dir", required=True)
@@ -3498,6 +3529,8 @@ def main(argv=None):
     consent_args(p)
     p.add_argument("--no-reframe", action="store_true",
                    help="do not append the reframe clause to a design-ish brief")
+    p.add_argument("--no-evidence-clause", action="store_true",
+                   help="do not append the evidence-not-opinion clause (labels are still computed)")
     p.add_argument("--no-brief-check", action="store_true",
                    help="skip the advisory brief-craft checklist printed before dispatch")
     p.add_argument("--substitute-auth", action="store_true",
@@ -3605,6 +3638,8 @@ def main(argv=None):
             print("consult: NOT STARTED -- %s" % e)
             print("consult: no seat was dispatched; this is not a model or quota failure.")
             return 3
+        if not getattr(a, "no_evidence_clause", False):
+            F.ensure_evidence_clause(safe_brief)
         # THE SAME PROOF OF READING AS A ROUND (round 8): without a planted quote, an answer
         # with the token and no sign of the code passed as OK.
         challenge = []
@@ -3631,11 +3666,18 @@ def main(argv=None):
                  r["seconds"], r.get("chars", 0), out))
         if r["verdict"] != V.OK:
             print("   reason: %s" % r["reason"])
+        else:
+            with io.open(safe_brief, encoding="utf-8", errors="replace") as _bf:
+                _named = brief_named_paths(_bf.read(), a.repo)
+            _ev = F.analyze(r["text"] or "", a.repo, _named)
+            _write_json(os.path.join(a.out_dir, "%s.findings.json" % key), _ev)
+            print("   evidence: %s" % F.summary_line(_ev))
         return 0 if r["verdict"] == V.OK else 1
 
     if a.cmd == "round":
         cfg["brief_check"] = not getattr(a, "no_brief_check", False)
         cfg["reframe"] = not getattr(a, "no_reframe", False)
+        cfg["evidence_clause"] = not getattr(a, "no_evidence_clause", False)
         cfg["substitute_auth"] = getattr(a, "substitute_auth", False)
         if getattr(a, "quick", False) and not seats:
             seats = roster_for_tier(cfg, 2, caller)[:1]
@@ -3696,6 +3738,11 @@ def main(argv=None):
                      s["seconds"] or 0, s["chars"] or 0, sub_))
             if s["verdict"] != V.OK:
                 print("     reason: %s" % s["reason"])
+            elif (s.get("evidence") or {}).get("summary"):
+                print("     evidence: %s" % s["evidence"]["summary"])
+            elif (s.get("evidence") or {}).get("error"):
+                print("     evidence: NOT LABELLED -- the labeller failed: %s"
+                      % s["evidence"]["error"])
         if not manifest["complete"]:
             print("\nROUND INCOMPLETE: %d independent provider(s) reviewed this and the round "
                   "asked for %d. Refusals are recorded verbatim in the round directory; a seat "

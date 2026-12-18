@@ -91,6 +91,80 @@ not as a fact: models are often wrong in both directions.
    marked `DEGRADED` when that leaves fewer independent providers than you asked for.
 6. Saves every answer, every refusal (word for word) and a `ROUND.json` summary in the folder you name.
 
+## Evidence, not opinion (new in 1.1)
+
+A model's review is only useful when you can check it. consult therefore asks every model for
+evidence, and then **labels each finding by script**, not by asking another model:
+
+- Each finding should cite `file:line`, quote the line(s) it rests on verbatim (on lines starting
+  `> `), say why (`Why:`), say what would show it wrong (`Wrong if:`), and give a check anyone can
+  rerun (`Check:`) when one exists. consult adds this request to every model's copy of the brief.
+- The script compares every quote with the file. A finding with a matching quote is `SUPPORTED`;
+  one with no matching quote but a rerunnable check is `REPRODUCIBLE`; one with neither is
+  `UNSUPPORTED (opinion)`. Invented quotes are struck. Missing reasoning or a missing "wrong if"
+  is flagged. Findings are labelled, never dropped, and the labels never change whether the
+  model's answer counted.
+- In a debate (below), the same rule is stricter: a position with no verified quote, with
+  reasoning under 40 characters or not naming the evidence it quotes, or with no "what would
+  change my mind", is labelled **OPINION**, ranked below evidence-backed positions, and **never
+  counts** toward any outcome.
+
+```mermaid
+flowchart LR
+    A[Your agent writes a brief] --> B[consult adds a hidden token,<br/>lines to quote, and the<br/>evidence-not-opinion request]
+    B --> C1[Model 1, read-only]
+    B --> C2[Model 2, read-only]
+    C1 --> D[Script checks each answer:<br/>token, quoted lines, refusals]
+    C2 --> D
+    D --> E[Script labels each finding:<br/>SUPPORTED / REPRODUCIBLE /<br/>UNSUPPORTED opinion]
+    E --> F[ROUND.json + every answer<br/>+ findings.json per model]
+    F --> G[Your agent reports;<br/>you decide]
+```
+
+**What the script can and cannot do.** It checks only what code can check without judgement:
+that a quoted text appears in the cited file (exact match after normalising case, spacing and
+typographic quotes, so a paraphrase does not count), and, in a debate, that a stated count of a
+text in the evidence is right. It never runs a command a model proposes: running a model's
+command on your computer is a security risk, so those are listed for you or your agent to run. A
+matching quote shows the line exists, not that the reasoning about it is right. A real insight
+the model did not quote is labelled opinion: read those too. The label says what can be checked,
+not what is true.
+
+### Example: one ordinary round, with and without the evidence request
+
+A real round from 2026-12-18: Sonnet reviewed consult's own new `scripts/findings.py`. Both
+answers found the same real defect (a finding written as a heading, `### 1. Title`, was silently
+dropped); it has since been fixed and tested. Without the evidence request, the finding was:
+
+```text
+8. **Heading-style findings are never labelled.** `findings.py:81-85`.
+   - A heading also resets `cur` to None, so text after it is dropped until the next list item.
+```
+
+Label: `UNSUPPORTED (opinion)`, no falsifier. The claim was right, but nothing in it could be
+checked by script. With the evidence request:
+
+```text
+4. **Whole findings are dropped when they use a heading style such as `### 1. Title`.** `scripts/findings.py:76-85`
+   > if not in_fence and rx.match(ln):
+   > if not in_fence and HEADING.match(ln):
+   > cur = None
+   Why: `ITEM_NUM` requires the line to start with a digit, so `### 1. ...` fails it and hits
+   `HEADING`. That sets `cur = None`, and the finding's body is discarded, so it is never labelled.
+   Check: `split_findings("### 1. foo\n> quote\n### 2. bar")` should return `[]`.
+```
+
+Label: `SUPPORTED` (lines 76 and 81 verified; `cur = None` struck as too short to identify), flagged
+`no_falsifier`. Across the whole answer, measured on the same brief, same model:
+
+| | without the request | with it |
+|---|---|---|
+| findings | 12 | 8 |
+| backed by a verified quote | 3 | 8 |
+| unsupported (opinion) | 9 | 0 |
+| missing a "wrong if" | 12 | 5 |
+| answer length | 5,562 characters | 6,031 characters |
+
 ## Debate mode (new in 1.1)
 
 When models disagree about what a source says, `consult debate` makes them argue **from the
@@ -101,6 +175,47 @@ by evidence, what the models agreed on (never presented as ground truth), and th
 your decision, each with both sides' evidence. Guide: [references/debate.md](references/debate.md).
 
 > "Have Opus, Sonnet and Sol debate whether Table 2 supports the claim in the abstract."
+
+```mermaid
+flowchart TD
+    A[Claims + evidence text files] --> B[Blind round: each model<br/>answers every claim alone]
+    B --> C[Code checks every quote<br/>and count; labels each<br/>position evidence or OPINION]
+    C -->|all agree, all evidence| S[Settled / model consensus]
+    C -->|still open| D[Debate rounds, up to 2:<br/>neutral labels, no model names;<br/>a change of mind must cite evidence]
+    D --> C2[Code checks again]
+    C2 -->|agree| S
+    C2 -->|still open| J[Judge model rules;<br/>a second judge must concur when<br/>the judge sides with its own provider]
+    J --> R[Code routes each claim:<br/>evidence / consensus / preferred pair /<br/>your decision / deferred / blocked]
+    S --> R
+    R --> P[REPORT.md: both sides'<br/>reasoning and evidence for<br/>every claim you must decide]
+    P --> H[You decide:<br/>consult debate-decide]
+    H --> L[Learning log: which model was<br/>wrong, against your decision]
+```
+
+A configured "preferred pair" of models agreeing is reported as **an opinion-based
+recommendation, not evidence**, and always goes to you to decide.
+
+### Example: a small debate
+
+Two synthetic text files (a five-line preregistration and a six-line analysis log, written for this
+example) and two claims. Excerpt of the real `REPORT.md` (2026-12-18; two columns trimmed):
+
+```text
+### C2 [routine] -- Is the final sample size consistent with the exclusions reported in the log?
+
+- Outcome: Model consensus (all debaters agree, each citing verified evidence) -- `consistent`
+
+| Seat | Model  | First      | Final      | Basis    | Verified quotes | Deterministic check |
+|------|--------|------------|------------|----------|-----------------|---------------------|
+| A    | sonnet | consistent | consistent | evidence | 4 | count verified (2 x 'Excluded:' in E2) |
+| B    | opus   | consistent | consistent | evidence | 5 | count verified (1 x 'Final sample: 168 participants.' in E2) |
+| C    | sol    | consistent | consistent | evidence | 4 | proposed, not run: `python -c "assert 200 - 23 - 9 == 168"` |
+```
+
+On claim C1 all three found the exclusion the preregistration did not allow (participants removed
+for finishing in under 120 seconds), each with verified quotes and a count the script confirmed.
+Model consensus is still reported as agreement, not as ground truth: you can check it in the two
+files in seconds, which is the point.
 
 ## What leaves your computer
 

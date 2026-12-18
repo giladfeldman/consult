@@ -2,6 +2,7 @@
 
 ## 1.1.0 - 2026-12-18
 
+- Debate labels hardened after a cross-model review: two debaters answered by the same seat (a substitute) are never labelled consensus; an unsupported change of mind stays flagged when held in a later round; a position whose own count or calculation was struck by code is opinion; a malformed deterministic check is struck instead of aborting the debate; a damaged `decisions.json` is refused, not overwritten; a guard that never answered is not reported as a refusal; `--resume` no longer overwrites a kept seat's findings with an empty label.
 - New `consult debate`: debaters answer numbered claims alone, then debate up to two rounds in
   fresh contexts under neutral labels; a script checks every quote against the evidence text
   (invented quotes are struck and recorded) and recomputes every calculation; a judge rules on
@@ -15,6 +16,18 @@
 - A model-error ledger in the state folder (struck quotes, changes of mind, overruled verdicts),
   summarised per model in each debate report.
 - New `debate` config object (`references/debate.md`); `preferred_pairs` is empty by default.
+- Evidence, not opinion. Every round's brief now asks each model to give, per finding, `file:line`,
+  a verbatim `> ` quote, `Why:`, `Wrong if:` and, when one exists, `Check:`. A script labels each
+  finding `SUPPORTED` (a quote matches the file), `REPRODUCIBLE` (a check step, never run by
+  consult) or `UNSUPPORTED` (opinion), flags struck quotes and missing reasoning or falsifier, and
+  writes the labels to `NN-seat.findings.json` and `ROUND.json`. Findings are never dropped and the
+  labels never change a seat's verdict. `--no-evidence-clause` skips the brief request.
+- In a debate, a position with no verified quote, short reasoning, reasoning that names no verified
+  evidence, or no falsifier is labelled OPINION, ranked below evidence, and never counts toward an
+  outcome. New `deterministic_check` field: a `count` is checked by code, a `command` is listed for
+  a person and never run. A preferred-pair outcome is labelled opinion-based in the report.
+- A seat's CLI that echoes the brief into its error output no longer has a number or phrase from
+  the brief (for example a line numbered `429`) read as a usage-limit refusal.
 - Windows: a seat that times out is stopped through a job object holding its whole process tree,
   instead of `taskkill /T`, which took 13-14 s per call on a measured laptop. A 3 s timeout now
   returns in about 3 s (it took 25-36 s).
