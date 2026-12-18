@@ -6,7 +6,7 @@ authors:
   - family-names: Feldman
     orcid: "https://orcid.org/0000-0003-2812-6599"
     given-names: Gilad
-version: 1.0.0
+version: 1.1.0
 date-released: "2026-12-11"
 license: AGPL-3.0-only
 repository-code: "https://github.com/giladfeldman/consult"

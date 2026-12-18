@@ -59,6 +59,18 @@ nothing with `--no-probe`), `probe --seats a,b` (is each
 tool signed in and answering), `run --seat s --brief f --out-dir d` (one seat), `health`, `config`
 (which config files are in force), `--version`.
 
+## Debate mode (when seats disagree on a factual claim)
+
+`consult debate --frame <claims.json> --evidence <text file> [--evidence ...] --out-dir <new folder>`:
+debaters (default Opus, Sonnet, Sol) answer numbered claims alone, a script checks every quote
+against the evidence and strikes invented ones, they debate up to two rounds under neutral labels,
+and a judge rules on what is still open. Offer it (do not run it unasked) when a tier-3 round on a
+factual claim ends with seats disagreeing; state its cost first (`--dry-run` prints it, up to 11
+calls by default). Then read `<out-dir>/REPORT.md`, present each claim under **Needs your decision**
+to the user as one question with its options and the report's evidence, and record the answer with
+`debate-decide`. Never present model consensus as ground truth. Full guide:
+[references/debate.md](references/debate.md).
+
 ## Exit codes
 
 | code | meaning | what to do |

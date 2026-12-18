@@ -781,6 +781,29 @@ def declared_coverage(text):
     return None
 
 
+def strip_brief_echo(stderr, *briefs):
+    """Stderr without the lines that are the brief's own text.
+
+    MEASURED 2026-12-18 (v1.1 debate trial): `codex exec` echoes the whole stdin brief into
+    stderr. The brief carried an evidence file with line numbers, one of them `  429|`, and the
+    refusal table's `\b429\b` filed a complete, correct answer QUOTA -- in every stage. Any brief
+    that mentions a refusal phrase (a sample of N = 429, a quoted "usage limit" message) would
+    do the same. A refusal is the CLI's own line, never a line of what we sent, so only lines
+    found verbatim (whitespace-trimmed) in the brief or prompt are removed, and short lines are
+    kept so a bare status line is never mistaken for an echo."""
+    if not stderr:
+        return stderr or ""
+    ours = set()
+    for b in briefs:
+        for ln in (b or "").splitlines():
+            t = ln.strip()
+            if len(t) >= 8:
+                ours.add(t)
+    if not ours:
+        return stderr
+    return "\n".join(ln for ln in stderr.splitlines() if ln.strip() not in ours)
+
+
 def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
              started_at=None, min_chars=MIN_REVIEW_CHARS, plans_dir=None, prompt=None,
              source_text=None, challenge=None, suspended=False):
@@ -800,6 +823,8 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
     seat = seat or {}
     started_at = started_at if started_at is not None else time.time()
     text, meta = extract_payload(seat, stdout, stderr)
+    # Refusal patterns are read only from what the CLI itself wrote (see strip_brief_echo).
+    err_own = strip_brief_echo(stderr, source_text, prompt)
     if prompt:
         text = strip_prompt_echo(text, prompt)
 
@@ -894,7 +919,7 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
         # not refuse on them, because refusing on shape is what produced the false reds.
         out["structured"] = looks_like_review(text)
         out["narration_opener"] = bool(_NARRATION.match((text or "").strip()))
-        hit_err_ok = _refusal_in(stderr, "stderr")
+        hit_err_ok = _refusal_in(err_own, "stderr")
         if hit_err_ok:
             out["stderr_warning"] = hit_err_ok[1]
         out["proof"] = proof_label(ch, nonce)
@@ -946,12 +971,12 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
     # STDERR IS ADVISORY WHEN STDOUT IS A REVIEW. It is the CLI's own channel, so a refusal
     # there is authoritative when nothing else came back -- but `retrying after 429 from MCP`
     # on stderr must not discard an 8 KB review on stdout. (Grok 4.6, wrong-REFUSAL #3.)
-    hit_err = _refusal_match(stderr, "stderr")
+    hit_err = _refusal_match(err_own, "stderr")
     if hit_err:
         if not (looks_like_review(text, strong_only=True)
                 and len((text or "").strip()) >= min_chars):
             # The stored stderr is a TAIL; the match may be outside it. Keep what was matched.
-            out["refusal_evidence"] = refusal_evidence(stderr, hit_err[2])
+            out["refusal_evidence"] = refusal_evidence(err_own, hit_err[2])
             return finish(hit_err[0], hit_err[1])
         out["stderr_warning"] = hit_err[1]
 

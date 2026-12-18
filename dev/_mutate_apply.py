@@ -504,6 +504,57 @@ MUTATIONS = {
     "Y6": [("    if '\"\"\"' in text or \"\'\'\'\" in text:\n        return {\"whole_file\": text}\n    kept", '    kept')],
     # Y7  without a TOML reader, a quoted [header] after an own table stays "own"
     "Y7": [('            own = (m.group(1) or m.group(2) or m.group(3)) in _CODEX_OWN_TABLES\n        elif ln.lstrip().startswith("["):\n            own = False', '            own = m.group(3) in _CODEX_OWN_TABLES if m.group(3) else own\n        elif False:\n            own = False')],
+    # ---- v1.1 debate mode (tests/test_debate_20261218.py)
+    # L1  a quote that is not in the source is kept
+    "L1": [('        return dict(q, status="struck", reason="not found in %s (%s)" % (eid, ev["name"]))', '        return dict(q, status="verified", reason="", found_line=0)')],
+    # L2  a too-short quote is kept
+    "L2": [('    if len(needle) < min_chars:', '    if False:')],
+    # L3  a wrong calculation is accepted
+    "L3": [('    if abs(got - val) <= tol:', '    if True:')],
+    # L4  agreement without verified evidence settles a claim
+    "L4": [('    return all(p.get("counts", True) and verified(p["quotes"]) for p in ps)', '    return all(p.get("counts", True) for p in ps)')],
+    # L5  an unsupported change of mind still counts toward agreement
+    "L5": [('    return all(p.get("counts", True) and verified(p["quotes"]) for p in ps)', '    return all(verified(p["quotes"]) for p in ps)')],
+    # L6  a change of mind needs no verified evidence
+    "L6": [('        ok = bool(verified(pos.get("changed_by")))', '        ok = True')],
+    # L7  the judge resolves "from evidence" without a verified deciding quote
+    "L7": [('            and ruling["verdict"] is not None and verified(ruling["deciding_quotes"])):', '            and ruling["verdict"] is not None):')],
+    # L8  counter-evidence does not stop the preferred pair
+    "L8": [('    if (match and not ruling["counterevidence_against_majority"]', '    if (match')],
+    # L9  the pair applies without an assessed dissent
+    "L9": [('            and ruling["dissent_assessed"] and len(ruling["dissent_rationale"].strip()) >= 20', '            and True')],
+    # L10 a three-way split qualifies for the pair
+    "L10": [('    if len({p["verdict"] for p in ps.values()}) != 2:', '    if False:')],
+    # L11 a critical unresolved risk does not stop the pair
+    "L11": [('            and not ruling["critical_unresolved"]):', '            ):')],
+    # L12 the self-preference guard never runs
+    "L12": [('    return bool(other) and all(positions[l]["verdict"] != verdict for l in other)', '    return False')],
+    # L13 the guard judge always concurs
+    "L13": [('    return bool(ruling and ruling["action"] == "resolve" and ruling["can_resolve_from_evidence"]', '    return True or bool(ruling and ruling["action"] == "resolve" and ruling["can_resolve_from_evidence"]')],
+    # L14 a claim with a missing debater goes to the judge instead of being blocked
+    "L14": [('        elif any(current[cid][l] is None for l in labels):', '        elif False:')],
+    # L15 model names reach the other seats
+    "L15": [('    return _MODEL_WORDS.sub("[a model]", text or "")', '    return text or ""')],
+    # L16 a decision is recorded against changed evidence
+    "L16": [('    if changed:\n        raise FrameError("the evidence changed', '    if False:\n        raise FrameError("the evidence changed')],
+    # L17 a pair member whose change of mind was unsupported still counts
+    "L17": [('        if not (pa.get("counts", True) and pb.get("counts", True)):', '        if False:')],
+    # L18 a guard from the judge's own provider (after substitution) confirms
+    "L18": [('                    if g_prov != judge_provider and guard_concurs(grul.get(cid), v):', '                    if guard_concurs(grul.get(cid), v):')],
+    # L19 a misspelt debate setting is silently ignored
+    "L19": [('    if unknown:\n        # A misspelt key would otherwise', '    if False:\n        # A misspelt key would otherwise')],
+    # L20 a claim with a missing debater is still debated
+    "L20": [('                and all(current[cid][l] is not None for l in labels))', '                and True)')],
+    # ---- v1.1 brief echoed to stderr (tests/test_brief_echo_20261218.py)
+    # I1  refusal patterns read the echoed brief again
+    "I1": [('    err_own = strip_brief_echo(stderr, source_text, prompt)', '    err_own = stderr')],
+    # I2  every stderr line is dropped, the CLI's own refusal included
+    "I2": [('    return "\\n".join(ln for ln in stderr.splitlines() if ln.strip() not in ours)', '    return ""')],
+    # ---- v1.1 Windows job object (tests/test_job_kill_20261218.py)
+    # O1  a timeout falls back to the slow taskkill tree walk
+    "O1": [('            if _win_api()[0].TerminateJobObject(job, 1):', '            if False:')],
+    # O2  a child that cannot be resumed is waited on instead of reported
+    "O2": [('                return "", "consult: cannot start %s (%s)" % (argv[0], e), 127, False', '                pass')],
 }
 
 

@@ -91,6 +91,17 @@ not as a fact: models are often wrong in both directions.
    marked `DEGRADED` when that leaves fewer independent providers than you asked for.
 6. Saves every answer, every refusal (word for word) and a `ROUND.json` summary in the folder you name.
 
+## Debate mode (new in 1.1)
+
+When models disagree about what a source says, `consult debate` makes them argue **from the
+evidence**: each answers a set of numbered claims alone, a script checks every quote against the
+source text and strikes invented ones, they debate for up to two rounds under neutral labels (no
+model names), and a judge model rules on what is still open. You get a report: what was settled
+by evidence, what the models agreed on (never presented as ground truth), and the claims that need
+your decision, each with both sides' evidence. Guide: [references/debate.md](references/debate.md).
+
+> "Have Opus, Sonnet and Sol debate whether Table 2 supports the claim in the abstract."
+
 ## What leaves your computer
 
 - The brief, and the content of any file a model opens, go to that model's provider (Anthropic for
@@ -121,6 +132,7 @@ python scripts/consult.py round --brief brief.md --out-dir rounds/r1 --repo . --
 python scripts/consult.py roster --caller opus         # who would run (a one-line test to each)
 python scripts/consult.py probe --seats sonnet,sol     # is each tool signed in and answering
 python scripts/consult.py config                       # which config files are in force
+python scripts/consult.py debate --frame claims.json --evidence paper.txt --out-dir debates/d1 --dry-run
 ```
 
 Exit codes: 0 complete; 2 incomplete (fewer providers answered than asked); 3 not started (a
@@ -178,6 +190,6 @@ This software is licensed under the [GNU Affero General Public License v3.0](LIC
 
 **How to cite.** If you use this software in research, please cite it. GitHub's *Cite this repository* button (from [CITATION.cff](CITATION.cff)) gives APA and BibTeX. In APA style:
 
-> Feldman, G. (2026). *consult: cross-model second opinions with proof of reading for AI coding agents* (Version 1.0.0) [Computer software]. https://github.com/giladfeldman/consult
+> Feldman, G. (2026). *consult: cross-model second opinions with proof of reading for AI coding agents* (Version 1.1.0) [Computer software]. https://github.com/giladfeldman/consult
 
 <!-- license-citation:end -->

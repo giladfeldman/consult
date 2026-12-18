@@ -29,7 +29,7 @@ SHIPPED = os.path.join(SKILL_ROOT, "seats.json")
 KNOWN_KEYS = {
     "_comment", "schema_version", "measured_on", "min_review_chars", "default_roster",
     "substitution", "seats", "forbidden", "tiers", "caller_map", "named_only", "env",
-    "policy", "consent", "effort",
+    "policy", "consent", "effort", "debate",
 }
 
 

@@ -37,6 +37,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -45,7 +46,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import consult_config as CFGMOD  # noqa: E402
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 SEATS_PATH = CFGMOD.SHIPPED
 STATE_DIR = CFGMOD.state_dir()
 HEALTH_PATH = os.path.join(STATE_DIR, "seat-health.json")
@@ -1084,9 +1085,80 @@ def gateway_warning(env=None):
     return ""
 
 
+# WINDOWS JOB OBJECTS (v1.1, debt d-4cbf3f). `taskkill /T` walks the whole process table by
+# parent id, and measured 13-14 s per call on the maintainer's laptop (2026-12-18), so a 3 s
+# timeout took 25-36 s to return. A child started SUSPENDED is put in its own job before its
+# first instruction runs, so every descendant it starts is in the job too, and one
+# TerminateJobObject call stops the whole tree at once. The job names exactly our processes,
+# so it is safe to terminate even after the direct child has exited (a PID is not).
+CREATE_SUSPENDED = 0x00000004
+
+
+def _win_api():
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k32.AssignProcessToJobObject.restype = wintypes.BOOL
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k32.TerminateJobObject.restype = wintypes.BOOL
+    k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.CloseHandle.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    ntdll.NtResumeProcess.restype = ctypes.c_long
+    ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+    return k32, ntdll
+
+
+def _win_attach_job_and_resume(proc):
+    """Put a suspended child in a new job, then let it run. Returns the job handle, or None
+    when no job could be made (the caller then falls back to taskkill). Raises OSError when
+    the child cannot be resumed: a child left suspended would only ever end at the timeout."""
+    k32, ntdll = _win_api()
+    hproc = int(proc._handle)
+    job = None
+    try:
+        job = k32.CreateJobObjectW(None, None)
+        if job and not k32.AssignProcessToJobObject(job, hproc):
+            k32.CloseHandle(job)
+            job = None
+    finally:
+        status = ntdll.NtResumeProcess(hproc)
+    if status != 0:
+        if job:
+            k32.TerminateJobObject(job, 1)
+            k32.CloseHandle(job)
+        raise OSError("could not resume the started process (NTSTATUS 0x%08x)"
+                      % (status & 0xFFFFFFFF))
+    return job or None
+
+
+def _win_close_job(proc):
+    job = getattr(proc, "_consult_job", None)
+    if job:
+        proc._consult_job = None
+        try:
+            _win_api()[0].CloseHandle(job)
+        except Exception:  # noqa: BLE001 -- a handle leak at worst; never masks the result
+            pass
+
+
 def _kill_tree(proc):
     """Stop a seat AND everything it started. Killing only the direct child leaves the
     model CLI's own children running (and billing) after a timeout."""
+    job = getattr(proc, "_consult_job", None) if IS_WINDOWS else None
+    if job:
+        try:
+            if _win_api()[0].TerminateJobObject(job, 1):
+                try:
+                    proc.kill()
+                except Exception:  # noqa: BLE001 -- the process may already be gone
+                    pass
+                return
+        except Exception:  # noqa: BLE001 -- fall through to the taskkill path below
+            pass
     # ON WINDOWS AN EXITED PROCESS IS NOT KILLED BY PID: its number may already belong to
     # another program, and taskkill /T /F would take that program's tree down (and a gone
     # parent's tree cannot be walked anyway). On POSIX the process GROUP outlives its leader,
@@ -1113,7 +1185,8 @@ def _run_proc(argv, cwd, timeout, env, stdin_text=None):
     bytes it had written so far are kept. Returns (out, err, rc, timed_out)."""
     kw = {}
     if IS_WINDOWS:
-        kw["creationflags"] = NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+        kw["creationflags"] = (NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+                               | CREATE_SUSPENDED)
     else:
         kw["start_new_session"] = True
     # START AND REGISTER UNDER ONE LOCK, after checking the stop flag: a process started
@@ -1127,12 +1200,24 @@ def _run_proc(argv, cwd, timeout, env, stdin_text=None):
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
         except (FileNotFoundError, OSError) as e:
             return "", "consult: cannot execute %s (%s)" % (argv[0], e), 127, False
+        if IS_WINDOWS:
+            try:
+                proc._consult_job = _win_attach_job_and_resume(proc)
+            except Exception as e:  # noqa: BLE001 -- reported as a start failure, never a hang
+                try:
+                    proc.kill()
+                    proc.communicate(timeout=10)
+                except Exception:  # noqa: BLE001
+                    pass
+                return "", "consult: cannot start %s (%s)" % (argv[0], e), 127, False
         _LIVE_PROCS[proc] = rid
     try:
         return _wait_proc(proc, stdin_text, timeout)
     finally:
         with _LIVE_LOCK:
             _LIVE_PROCS.pop(proc, None)
+        if IS_WINDOWS:
+            _win_close_job(proc)
 
 
 def kill_live_seats(round_id=None):
@@ -3209,6 +3294,163 @@ def _print_consent_needed(cfg, names, out_dir, extra_dirs=()):
           % " ".join("--allow-seat %s" % n for n in names))
 
 
+# --------------------------------------------------------------------------------- debate
+
+def make_debate_asker(cfg, out_dir, repo=None, yes=False, resume=False):
+    """The bridge between the debate engine and real seats. Each label is one consult round of
+    one seat (fresh context, the full false-green gate, its own nonce and challenge), run in
+    parallel. With `resume`, an answer already on disk for the very same brief is reused."""
+    import hashlib as _hd
+
+    def ask(stage, briefs, label_seat, effort):
+        root = os.path.join(out_dir, "rounds", stage)
+        os.makedirs(root, exist_ok=True)
+        results = {}
+
+        def one(label):
+            seat = label_seat[label]
+            brief = os.path.join(root, "brief-%s.md" % label)
+            with io.open(brief, "w", encoding="utf-8") as fh:
+                fh.write(briefs[label])
+            bsha = _hd.sha256(briefs[label].encode("utf-8")).hexdigest()
+            cache = os.path.join(root, "result-%s.json" % label)
+            if resume:
+                old = _read_json(cache, {})
+                if old.get("brief_sha256") == bsha and old.get("ok"):
+                    results[label] = dict(old, resumed=True)
+                    return
+            c2 = dict(cfg)
+            c2["reframe"] = False
+            c2["brief_check"] = False
+            if effort:
+                c2["effort"] = dict(cfg.get("effort") or {})
+                c2["effort"][seat] = effort
+            res = {"ok": False, "text": "", "seat": seat,
+                   "provider": cfg["seats"][seat].get("provider"), "reason": ""}
+            try:
+                for attempt in (1, 2):
+                    try:
+                        _m, rs = run_round(c2, brief, os.path.join(root, label),
+                                           requested=[seat], repo=repo)
+                        break
+                    except ConsentNeeded as e:
+                        if yes and attempt == 1:
+                            record_consent(cfg, e.names)
+                            continue
+                        raise
+                r = next((x for x in rs if x.get("verdict") == V.OK), rs[0] if rs else None)
+                if r is None:
+                    res["reason"] = "no seat answered"
+                else:
+                    res.update(ok=r.get("verdict") == V.OK, text=r.get("text") or "",
+                               seat=r.get("seat") or seat,
+                               provider=r.get("provider") or res["provider"],
+                               reason=("%s: %s" % (r.get("verdict"), r.get("reason") or "")).strip(": "))
+            except ConsentNeeded as e:
+                res["reason"] = "consent needed for %s" % ", ".join(e.names)
+            except SeatAuthNotReady as e:
+                res["reason"] = "login needed: %s" % "; ".join(
+                    "%s %s" % (b["seat"], b["reason"]) for b in e.blocked)
+            except Exception as e:  # noqa: BLE001 -- a failed seat blocks its claims, never resolves them
+                res["reason"] = "%s: %s" % (type(e).__name__, e)
+            res["brief_sha256"] = bsha
+            _write_json(cache, res)
+            results[label] = res
+
+        threads = [threading.Thread(target=one, args=(l,), daemon=True) for l in briefs]
+        for t in threads:
+            t.start()
+        try:
+            for t in threads:
+                while t.is_alive():
+                    t.join(0.5)
+        except BaseException:
+            kill_live_seats()
+            raise
+        return results
+    return ask
+
+
+def _debate_cmd(cfg, a):
+    import debate as D
+    try:
+        dcfg = D.debate_config(cfg)
+        frame = D.load_frame(a.frame)
+        evidence = D.load_evidence(a.evidence, dcfg["max_evidence_chars"])
+        judge_seat = cfg["seats"][dcfg["judge"]]
+        effort_argv(judge_seat, dcfg["judge"], spec="",
+                    config_effort={dcfg["judge"]: dcfg["judge_effort"]})
+    except (D.FrameError, ValueError) as e:
+        print("consult: DEBATE NOT STARTED -- %s" % e)
+        print("consult: no seat was contacted.")
+        return 3
+    os.makedirs(a.out_dir, exist_ok=True)
+    names = list(dcfg["debaters"]) + [dcfg["judge"]] + (
+        [dcfg["guard_judge"]] if dcfg["guard_judge"] else [])
+    names = list(dict.fromkeys(names))
+    print("consult debate: debaters %s; judge %s at %s effort; guard judge %s; at most %d "
+          "debate round(s)." % (", ".join(dcfg["debaters"]), dcfg["judge"],
+                                dcfg["judge_effort"], dcfg["guard_judge"] or "none",
+                                dcfg["max_rounds"]))
+    print("consult debate: COST -- at most %d answer calls (%d debaters x %d stage(s) + judge%s), "
+          "plus one short liveness check per seat per stage. Claims settled early use fewer."
+          % (D.max_calls(dcfg), len(dcfg["debaters"]), 1 + dcfg["max_rounds"],
+             " + guard judge" if dcfg["guard_judge"] else ""))
+    if "%s=" % dcfg["judge"] in os.environ.get("CONSULT_EFFORT", ""):
+        print("consult debate: WARNING CONSULT_EFFORT sets the judge seat's effort, and it "
+              "overrides debate.judge_effort for this run")
+    if a.dry_run:
+        path = os.path.join(a.out_dir, "stage1-brief.md")
+        with io.open(path, "w", encoding="utf-8") as fh:
+            fh.write(D.stage1_brief(frame, evidence, dcfg))
+        print("consult debate: DRY RUN -- nothing sent. First-round brief: %s" % path)
+        return 0
+    missing = _consent_gate(cfg, names, a.out_dir, a)
+    if missing:
+        _print_consent_needed(cfg, missing, a.out_dir)
+        return 5
+    run_id = None
+    if a.resume:
+        prev = _read_json(os.path.join(a.out_dir, "debate.json"), {})
+        run_id = prev.get("run_id")
+        if run_id:
+            print("consult debate: --resume -- run %s; answers to unchanged briefs are reused"
+                  % run_id)
+    asker = make_debate_asker(cfg, a.out_dir, repo=a.repo, yes=a.yes, resume=a.resume)
+    seat_provider = {n: s.get("provider") for n, s in cfg["seats"].items()
+                     if isinstance(s, dict)}
+    rec = D.run_debate(frame, evidence, dcfg, asker, a.out_dir, seat_provider, STATE_DIR,
+                       run_id=run_id)
+    log_event("debate", run_id=rec["run_id"],
+              outcomes={k: v["outcome"] for k, v in rec["claims"].items()})
+    print("")
+    for cid, c in rec["claims"].items():
+        print("  %-10s %-20s %s" % (cid, c["outcome"], c.get("verdict") or "--"))
+    need = [cid for cid, c in rec["claims"].items() if c["outcome"] in D.NEEDS_PERSON]
+    blocked = [cid for cid, c in rec["claims"].items() if c["outcome"] == D.BLOCKED]
+    print("\nconsult debate: report %s" % os.path.join(a.out_dir, "REPORT.md"))
+    if need:
+        print("consult debate: %d claim(s) need a person's decision: %s" % (len(need), ", ".join(need)))
+    if blocked:
+        print("consult debate: INCOMPLETE -- %d claim(s) blocked (a seat gave no valid answer): "
+              "%s. Re-run with --resume." % (len(blocked), ", ".join(blocked)))
+        return 2
+    return 0
+
+
+def _debate_decide_cmd(a):
+    import debate as D
+    try:
+        row, rec = D.record_decision(a.out_dir, a.claim, a.verdict, a.note or "")
+    except (D.FrameError, OSError, ValueError, KeyError) as e:
+        print("consult: DECISION NOT RECORDED -- %s" % e)
+        return 3
+    D.ledger_append(STATE_DIR, D.decision_ledger_rows(rec, row))
+    print("consult: recorded %s = %s (version %d), bound to the evidence hashes of run %s"
+          % (row["claim"], row["verdict"], row["version"], row["run_id"]))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="consult")
     ap.add_argument("--version", action="version", version="consult %s" % __version__)
@@ -3261,6 +3503,22 @@ def main(argv=None):
     p.add_argument("--substitute-auth", action="store_true",
                    help="let a seat with a login problem fall down the ladder instead of "
                         "stopping the round (default: stop and name the seat)")
+    p = sub.add_parser("debate", help="evidence-bound debate between seats, a judge, and a "
+                                      "report of what needs a person's decision")
+    p.add_argument("--frame", required=True,
+                   help="JSON: question, optional context, claims [{id, text, options, stakes}]")
+    p.add_argument("--evidence", action="append", required=True,
+                   help="a UTF-8 text evidence file (repeatable); quotes are checked against it")
+    p.add_argument("--out-dir", required=True); p.add_argument("--repo")
+    p.add_argument("--resume", action="store_true",
+                   help="reuse answers already given to unchanged briefs in --out-dir")
+    p.add_argument("--dry-run", action="store_true",
+                   help="state the cost and write the first-round brief; send nothing")
+    caller_args(p)
+    consent_args(p)
+    p = sub.add_parser("debate-decide", help="record a person's decision on a debated claim")
+    p.add_argument("--out-dir", required=True); p.add_argument("--claim", required=True)
+    p.add_argument("--verdict", required=True); p.add_argument("--note")
     sub.add_parser("health")
     sub.add_parser("config", help="show which config files are in force and the merged result")
 
@@ -3277,6 +3535,12 @@ def main(argv=None):
     if a.cmd == "health":
         print(json.dumps(load_health(), indent=2))
         return 0
+
+    if a.cmd == "debate":
+        return _debate_cmd(cfg, a)
+
+    if a.cmd == "debate-decide":
+        return _debate_decide_cmd(a)
 
     if a.cmd == "config":
         print("config files, in merge order:")

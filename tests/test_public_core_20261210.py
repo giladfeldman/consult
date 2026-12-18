@@ -260,7 +260,9 @@ def test_a_timeout_kills_the_grandchild_too():
              "open(%r,'w').write(str(p.pid));print('partial',flush=True);time.sleep(60)" % pidf)
     t0 = time.time()
     out, _err, rc, timed_out = C._run_proc([sys.executable, "-c", child], d, 3, dict(os.environ))
-    assert timed_out and rc == 124 and time.time() - t0 < 40
+    # 12 s for a 3 s timeout (v1.1, d-4cbf3f). The taskkill /T path alone took 13-14 s here,
+    # so a 3 s timeout returned after 25-36 s and the old 40 s bound hid it.
+    assert timed_out and rc == 124 and time.time() - t0 < 12, time.time() - t0
     assert "partial" in out, "bytes written before the timeout are kept"
     pid = int(open(pidf).read())
     time.sleep(1)

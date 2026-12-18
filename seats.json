@@ -15,6 +15,21 @@
       "@other2"
     ]
   },
+  "debate": {
+    "_comment": "consult debate (v1.1): debaters answer alone, then debate up to max_rounds in fresh contexts under neutral labels; the judge rules on what is still open; a guard judge from another provider must concur when the judge sides only with its own provider. preferred_pairs is empty here: set your own in your overlay. See references/debate.md.",
+    "debaters": [
+      "opus",
+      "sonnet",
+      "sol"
+    ],
+    "judge": "opus",
+    "judge_effort": "max",
+    "guard_judge": "sol",
+    "max_rounds": 2,
+    "preferred_pairs": [],
+    "min_quote_chars": 12,
+    "max_evidence_chars": 200000
+  },
   "caller_map": {
     "opus": [
       "sol",

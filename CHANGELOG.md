@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.1.0 - 2026-12-18
+
+- New `consult debate`: debaters answer numbered claims alone, then debate up to two rounds in
+  fresh contexts under neutral labels; a script checks every quote against the evidence text
+  (invented quotes are struck and recorded) and recomputes every calculation; a judge rules on
+  what is still open, and code, not the judge, picks the outcome (evidence resolution, model
+  consensus, preferred pair, needs a decision, deferred, blocked). A guard judge from another
+  provider must concur when the judge sides only with its own provider's debaters. A preferred
+  pair is always raised to the person as a preference with both sides' evidence. Report in
+  `REPORT.md`, everything kept in `debate.json` and the per-stage briefs and answers.
+- New `consult debate-decide`: records a person's decision, versioned and bound to the evidence
+  hashes; refused when the evidence changed since the debate.
+- A model-error ledger in the state folder (struck quotes, changes of mind, overruled verdicts),
+  summarised per model in each debate report.
+- New `debate` config object (`references/debate.md`); `preferred_pairs` is empty by default.
+- Windows: a seat that times out is stopped through a job object holding its whole process tree,
+  instead of `taskkill /T`, which took 13-14 s per call on a measured laptop. A 3 s timeout now
+  returns in about 3 s (it took 25-36 s).
+
 ## 1.0.0 - 2026-12-11
 
 First public release.
