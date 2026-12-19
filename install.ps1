@@ -11,13 +11,18 @@
 #                Claude Code or Codex is installed too, OpenCode uses that copy (no duplicate).
 #
 # Usage:  powershell -ExecutionPolicy Bypass -File install.ps1 [-Agents claude,codex,opencode] [-HomeDir DIR] [-Replace]
-#   default -Agents: every agent found on this machine
+#   default -Agents: every agent found on this machine (names in any case, comma or space separated)
+# Exit: 0 installed; 1 not installed for at least one agent (each reason is printed);
+#       2 a usage error; 3 installed, but Python 3.9 or newer was not found.
 #
 # Updating an earlier install moves the old copy to <agent folder>\consult-backups\
 # (named in the output). A folder called consult that this installer did NOT create
 # (another skill with the same name) is left alone unless you pass -Replace; then it is
 # moved to that backup folder too. Nothing is ever deleted: if a folder cannot be moved,
-# the installer stops and changes nothing. Re-running is safe, also after an interrupted install.
+# the installer stops and changes nothing; if the new copy cannot be moved into place after the
+# old one went to the backups, the old one is put back (or, when something else took the name
+# meanwhile, the installer says where the old one is). Re-running is safe, also after an
+# interrupted install.
 param(
     [string[]]$Agents = @(),
     [string]$HomeDir = $HOME,
@@ -29,22 +34,29 @@ $Name = 'consult'
 $Marker = '.consult-install'
 $StageMarker = '.consult-staging'   # marks a staging folder as this installer's own
 $script:Status = 0
+# A relative -HomeDir is recorded as an absolute SKILL_DIR, like install.sh. Resolved against
+# PowerShell's current folder, which .NET calls do not see.
+if (-not [System.IO.Path]::IsPathRooted($HomeDir)) {
+    $HomeDir = Join-Path (Get-Location -PSProvider FileSystem).ProviderPath $HomeDir
+}
 
 function Test-Command($cmd) { return [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
 
 function Get-TreeHash($dir) {
     # Python's own cache (written when the skill runs) is not a change to the skill.
-    $files = Get-ChildItem -LiteralPath $dir -Recurse -File |
-        Where-Object { $_.FullName -notmatch '[\\/]__pycache__[\\/]' -and $_.Name -ne $StageMarker } |
+    # Hidden files and empty folders count, as they do for install.sh's `diff -r`.
+    $items = Get-ChildItem -LiteralPath $dir -Recurse -Force |
+        Where-Object { ($_.FullName + '\') -notmatch '[\\/]__pycache__[\\/]' -and $_.Name -ne $StageMarker } |
         Sort-Object FullName
-    $lines = foreach ($f in $files) {
+    $lines = foreach ($f in $items) {
         $rel = $f.FullName.Substring($dir.Length).TrimStart('\', '/')
-        $rel + ' ' + (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
+        if ($f.PSIsContainer) { $rel + ' <folder>' }
+        else { $rel + ' ' + (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash }
     }
     return ($lines -join "`n")
 }
 
-$Agents = @($Agents | ForEach-Object { $_ -split ',' } | Where-Object { $_ } | ForEach-Object { $_.Trim().ToLower() })
+$Agents = @($Agents | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ } | ForEach-Object { $_.Trim().ToLower() })
 if ($Agents.Count -eq 0) {
     if ((Test-Path (Join-Path $HomeDir '.claude')) -or (Test-Command 'claude')) { $Agents += 'claude' }
     if ((Test-Path (Join-Path $HomeDir '.codex')) -or (Test-Path (Join-Path $HomeDir '.agents')) -or (Test-Command 'codex')) { $Agents += 'codex' }
@@ -62,7 +74,9 @@ foreach ($a in $Agents) {
     }
 }
 
+$script:Landed = $false   # set by Install-Into: a copy is in place (installed or already up to date)
 function Install-Into($label, $skills) {
+    $script:Landed = $false
     $target = Join-Path $skills $Name
     $parent = Split-Path -Parent $skills
     New-Item -ItemType Directory -Force -Path $skills | Out-Null
@@ -105,10 +119,13 @@ function Install-Into($label, $skills) {
     }
     [System.IO.File]::WriteAllText((Join-Path $stage 'SKILL.md'), ($lines -join "`n"), $utf8)
 
+    $moved = $null
+    $backup = $null
     if (Test-Path -LiteralPath $target) {
         if ((Get-TreeHash $target) -eq (Get-TreeHash $stage)) {
             Remove-Item -LiteralPath $stage -Recurse -Force
             Write-Output "${label}: already up to date at $abs"
+            $script:Landed = $true
             return
         }
         if (-not (Test-Path -LiteralPath (Join-Path $target $Marker)) -and -not $Replace) {
@@ -120,11 +137,29 @@ function Install-Into($label, $skills) {
             return
         }
         # A backup folder of its own: a re-run in the same second finds the name taken, and an
-        # earlier backup is never merged into.
+        # earlier backup is never merged into. Creating the folder IS the check (it fails when
+        # the name is taken), so a folder made by someone else in between is not an abort.
         $stamp = Join-Path $parent ('consult-backups\' + $label + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        New-Item -ItemType Directory -Force -Path (Join-Path $parent 'consult-backups') | Out-Null
         $backup = $stamp
-        while (Test-Path -LiteralPath $backup) { $backup = $stamp + '-' + $PID + '-' + (Get-Random) }
-        New-Item -ItemType Directory -Path $backup | Out-Null
+        $tries = 0
+        while ($true) {
+            try {
+                if (Test-Path -LiteralPath $backup) { throw "$backup exists" }
+                New-Item -ItemType Directory -Path $backup -ErrorAction Stop | Out-Null
+                break
+            } catch {
+                $tries++
+                if ($tries -gt 20) {
+                    Remove-Item -LiteralPath $stage -Recurse -Force
+                    Write-Output "${label}: NOT INSTALLED. Could not create a backup folder in $(Join-Path $parent 'consult-backups')."
+                    Write-Output '  Nothing was deleted or changed.'
+                    $script:Status = 1
+                    return
+                }
+                $backup = $stamp + '-' + $PID + '-' + (Get-Random)
+            }
+        }
         $moved = Join-Path $backup $Name
         try {
             # Same folder tree, so this is a rename. Never copy-then-delete.
@@ -132,6 +167,7 @@ function Install-Into($label, $skills) {
             # leaves a split folder behind when one file is in use.)
             [System.IO.Directory]::Move($target, $moved)
         } catch {
+            Remove-Item -LiteralPath $backup -Force   # the empty backup folder made just above
             Remove-Item -LiteralPath $stage -Recurse -Force
             Write-Output "${label}: NOT INSTALLED. Could not move $abs aside (a file in it may be in use)."
             Write-Output '  Nothing was deleted or changed. Close programs using it and run the installer again.'
@@ -140,36 +176,50 @@ function Install-Into($label, $skills) {
         }
         Write-Output "${label}: the previous $Name was moved to $moved"
     }
-    # TEST HOOK, on purpose in the shipped file: CONSULT_TEST_TAKE_TARGET makes this install FAIL
-    # by taking the folder's name just before the final move, so the test suite can prove the
-    # failure path changes nothing. Never set it yourself.
-    if ($env:CONSULT_TEST_TAKE_TARGET) {
-        New-Item -ItemType Directory -Force -Path $target | Out-Null
-        Set-Content -LiteralPath (Join-Path $target 'taken-by-test.txt') -Encoding ASCII -Value 'made by a test'
-    }
-    # The old copy is in the backups (or there was none), so the name must be free now.
-    # Directory.Move never nests; it fails when the name is taken. The staging marker stays
-    # until the move succeeded, so a staging folder left by a failure here is still
-    # recognised (and removed) as this installer's own.
+    # The old copy is in the backups (or there was none). Directory.Move is one rename that
+    # never merges: it fails, and changes nothing, when anything took the name meanwhile. The
+    # staging marker stays until the move succeeded, so a staging folder left by a failure here
+    # is still recognised (and removed) as this installer's own.
     try {
-        if (Test-Path -LiteralPath $target) { throw "$target exists" }
         [System.IO.Directory]::Move($stage, $target)
     } catch {
+        $why = $_.Exception.Message
         try { Remove-Item -LiteralPath $stage -Recurse -Force } catch { }   # our own marked folder
-        Write-Output "${label}: NOT INSTALLED. $abs appeared while installing (another installer or program?)."
-        Write-Output '  It was left as it is. Close what uses it and run the installer again.'
+        Write-Output "${label}: NOT INSTALLED. Could not move the new copy into place at ${abs}: $why"
+        if ($moved) {
+            $back = $false
+            if (-not (Test-Path -LiteralPath $target)) {
+                try { [System.IO.Directory]::Move($moved, $target); $back = $true } catch { }
+            }
+            if ($back) {
+                try { Remove-Item -LiteralPath $backup -Force } catch { }   # now empty
+                Write-Output '  The previous copy was put back; nothing was changed. Run the installer again.'
+            } else {
+                Write-Output "  The previous copy is kept at $moved; $abs was left as it is"
+                Write-Output '  (another installer or program made it). Close what uses it and run the installer again.'
+            }
+        } else {
+            Write-Output "  $abs was left as it is. Close what uses it and run the installer again."
+        }
         $script:Status = 1
         return
     }
     Remove-Item -LiteralPath (Join-Path $target $StageMarker) -Force
     Write-Output "${label}: installed to $abs"
+    $script:Landed = $true
 }
 
-if ($Agents -contains 'claude') { Install-Into 'claude-code' (Join-Path $HomeDir '.claude\skills') }
-if ($Agents -contains 'codex') { Install-Into 'codex' (Join-Path $HomeDir '.agents\skills') }
+$shared = $false   # a copy OpenCode also reads (.claude/skills or .agents/skills) is in place
+if ($Agents -contains 'claude') { Install-Into 'claude-code' (Join-Path $HomeDir '.claude\skills'); $shared = $shared -or $script:Landed }
+if ($Agents -contains 'codex') { Install-Into 'codex' (Join-Path $HomeDir '.agents\skills'); $shared = $shared -or $script:Landed }
 if ($Agents -contains 'opencode') {
-    if (($Agents -contains 'claude') -or ($Agents -contains 'codex')) {
+    if ($shared) {
         Write-Output 'opencode: uses the copy above (OpenCode also reads .claude/skills and .agents/skills)'
+    } elseif (($Agents -contains 'claude') -or ($Agents -contains 'codex')) {
+        # Not a copy of its own: OpenCode reads those folders too, so a second copy would sit
+        # beside whatever stopped the one above.
+        Write-Output 'opencode: NOT INSTALLED. It reads the copy above, which was not installed (see above).'
+        $script:Status = 1
     } else {
         Install-Into 'opencode' (Join-Path $HomeDir '.config\opencode\skills')
     }
@@ -201,4 +251,5 @@ if ($found.Count -eq 0) {
     Write-Output ('model command-line tools found: ' + ($found -join ' '))
 }
 if ($script:Status -ne 0) { exit $script:Status }
+if (-not $pyOk) { exit 3 }   # installed, but consult cannot run yet
 Write-Output 'Restart the agent, then ask it for a second opinion, e.g. ''consult another model on this change''.'

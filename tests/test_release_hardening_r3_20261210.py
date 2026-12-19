@@ -243,10 +243,9 @@ def test_the_drift_probe_skips_a_seat_without_consent(tmp_path, monkeypatch):
     import model_drift as MD
     monkeypatch.setattr(C, "CONSENT_PATH", str(tmp_path / "consent.json"))
     ran = []
-
-    class R:
-        returncode, stdout, stderr = 1, "", "model not supported"
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: ran.append(argv) or R())
+    monkeypatch.setattr(C, "seat_binary", lambda cfg_, n: ("codex", "python-which"))
+    monkeypatch.setattr(C, "launch_seat", lambda argv, *a, **k: ran.append(argv) or (
+        "", "model not supported", 1, False))
     probs, _l = MD.probe_next(_cfg())
     assert ran == [] and any("consent" in p for p in probs), probs
 
@@ -261,13 +260,11 @@ def test_the_drift_probe_gives_each_seat_its_own_environment(monkeypatch):
     cfg["seats"]["zz-twin"] = twin
     envs = []
 
-    class R:
-        returncode, stdout, stderr = 1, "", "model not supported"
-
-    def fake_run(argv, **kw):
-        envs.append(kw.get("env") or {})
-        return R()
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    def fake_launch(argv, cwd, timeout, env, stdin_text=None):
+        envs.append(env or {})
+        return "", "model not supported", 1, False
+    monkeypatch.setattr(C, "seat_binary", lambda cfg_, n: ("codex", "python-which"))
+    monkeypatch.setattr(C, "launch_seat", fake_launch)
     MD.probe_next(cfg)
     marks = [e.get("CONSULT_TWIN_MARK") for e in envs]
     assert "two" in marks, "the twin seat never ran in its own environment"

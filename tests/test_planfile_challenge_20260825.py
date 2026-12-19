@@ -398,7 +398,8 @@ def test_skill_md_documents_every_suite_and_the_real_guard_count():
                  errors="replace").read()
     line = [l for l in sh.splitlines() if l.strip().startswith("--all)")]
     assert line, "mutate.sh has no --all selector"
-    # Multi-letter ids too (EV1, DV1, CB1): `[A-Z]\d+` counted none of them.
+    # Ids of more than one letter (EV1, DV1, IA1, LA1) count too: a one-letter pattern missed
+    # them, so the documented count and this check disagreed by 21 at 1.2's start.
     ids = re.findall(r"\b[A-Z]+\d+\b", line[0])
     assert len(ids) == len(set(ids)), "--all lists a mutation twice: %s" % (
         sorted({i for i in ids if ids.count(i) > 1}),)

@@ -198,7 +198,8 @@ def test_staging_cleanup_leaves_unmarked_and_recent_folders_alone(kind, tmp_path
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_missing_python_is_said_loudly(kind, tmp_path):
-    out = run_installer(kind, tmp_path / "home", tmp_path / "appdata", "claude",
+    # exit 3 since 1.2: installed, but consult cannot run yet
+    out = run_installer(kind, tmp_path / "home", tmp_path / "appdata", "claude", expect=3,
                         CONSULT_PYTHON="python-that-does-not-exist-csl")
     assert "WARNING: Python 3.9 or newer was not found" in out and "python.org" in out
     assert (tmp_path / "home" / ".claude" / "skills" / "consult" / "SKILL.md").is_file()
@@ -247,32 +248,9 @@ def test_sh_empty_agents_list_is_an_error(tmp_path):
     assert not (home / ".claude").exists() and not (home / ".agents").exists()
 
 
-def _unmarked_staging(parent):
-    return [d for d in parent.glob(".consult-staging-*") if not (d / STAGE_MARKER).is_file()]
-
-
-@pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("update", [False, True], ids=["fresh", "update"])
-def test_target_taken_at_final_move_fails_loudly_without_nesting(kind, update, tmp_path):
-    """If the install folder exists when the staged copy is moved into place
-    (another run or program made it after the old copy went to the backups), the
-    installer stops with exit 1: bash 'mv' must not nest the copy inside it, the
-    folder's contents stay untouched, and no unmarked staging folder is left behind
-    (the marker stays until the move succeeded, so a later run can clean it up)."""
-    home = tmp_path / "home"
-    if update:
-        run_installer(kind, home, tmp_path / "appdata", "claude")
-        target = home / ".claude" / "skills" / "consult"
-        (target / "my-notes.txt").write_text("edited by the user", encoding="utf-8")
-    out = run_installer(kind, home, tmp_path / "appdata", "claude", expect=1,
-                        CONSULT_TEST_TAKE_TARGET="1")
-    assert "NOT INSTALLED" in out, out
-    target = home / ".claude" / "skills" / "consult"
-    assert [p.name for p in target.iterdir()] == ["taken-by-test.txt"], out
-    assert _unmarked_staging(home / ".claude") == []
-    if update:   # the earlier install is safe in the backups
-        kept = list((home / ".claude" / "consult-backups").glob("claude-code-*/consult/my-notes.txt"))
-        assert len(kept) == 1, out
+# The target-taken-at-the-final-move cases (fresh and update) moved to
+# test_install_hardening_20261219.py in 1.2, where the race is injected from the test side
+# instead of by an environment variable the shipped installers obeyed.
 
 
 @pytest.mark.parametrize("kind", KINDS)

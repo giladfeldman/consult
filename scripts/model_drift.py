@@ -210,26 +210,33 @@ def with_model(argv, model_id):
     return out + ["-m", model_id]
 
 
-def codex_runner(argv, prompt, timeout=300, env=None):
+def codex_runner(argv, prompt, timeout=300, env=None, exe=None, seat=None):
     """One `codex exec ... -` with the prompt on STDIN (the seat's own form); (rc, stdout, stderr).
+
+    Launched exactly as a round launches the seat (1.2, d-97b0aa / d-af8f67): `exe` is the binary
+    consult's seat_binary resolved (path_hint included, the same as a round), and the start goes
+    through consult.launch_seat, so a .cmd/.ps1 shim runs through PowerShell, a timeout stops the
+    whole process tree, and the seat's working folder is a fresh scratch folder.
 
     `env` is the seat's own environment (consult.build_env): exactly what a round would give
     this seat, and nothing else from this process -- a check of the seat must not run under
     different credentials or settings than the seat itself."""
     import shutil
-    import subprocess
-    exe = shutil.which(argv[0])
+    import tempfile
+
+    import consult
     if not exe:
-        return 127, "", "%s not on PATH" % argv[0]
+        return 127, "", "%s not resolvable in bash OR PowerShell" % argv[0]
+    cwd = tempfile.mkdtemp(prefix="consult-drift-")
     try:
-        r = subprocess.run([exe] + list(argv[1:]) + ["-"], input=prompt, capture_output=True,
-                           text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                           check=False, env=env)
-        return r.returncode, r.stdout or "", r.stderr or ""
-    except subprocess.TimeoutExpired:
-        return 124, "", "TIMEOUT after %ss" % timeout
-    except OSError as e:
-        return 126, "", str(e)
+        run_env = consult.env_for_cwd(seat or {}, dict(env or {}), cwd)
+        out, err, rc, timed_out = consult.launch_seat([exe] + list(argv[1:]) + ["-"], cwd, timeout,
+                                                      run_env, stdin_text=prompt)
+    finally:
+        shutil.rmtree(cwd, ignore_errors=True)
+    if timed_out:
+        return 124, out, (err + "\nTIMEOUT after %ss" % timeout).strip()
+    return rc, out, err
 
 
 def pong(runner, argv, model_id):
@@ -249,9 +256,14 @@ def pong(runner, argv, model_id):
     return "ERROR"
 
 
-def probe_next(cfg, runner=codex_runner):
+def probe_next(cfg, runner=None, consented=None):
     """(problems, lines). Clean only if both controls behaved (bogus id REJECTED, pinned id PASS)
-    and every next candidate was positively REJECTED."""
+    and every next candidate was positively REJECTED.
+
+    `runner` defaults to codex_runner, one per seat. A caller-supplied runner is gated on consent
+    like the default one (1.2, d-af8f67): whoever wrote the runner, a seat nobody approved is
+    not probed. `consented(cfg, name)` defaults to consult's own consent record; only the
+    offline self-test, whose fake runners send nothing, passes its own."""
     probs, lines = [], []
     seats = [(n, s) for n, s in sorted(cfg["seats"].items()) if s.get("cli") == "codex"]
     if not seats:
@@ -261,24 +273,27 @@ def probe_next(cfg, runner=codex_runner):
     # approved is skipped, and a seat's environment (its keys, its config) is never lent
     # to another seat.
     runners = {}
-    if runner is codex_runner:
+    if runner is None or consented is None:
         import consult
         consult._ACTIVE["cfg"] = cfg
-        allowed = []
-        for n, s_ in seats:
-            if not consult.consented(cfg, n):
-                probs.append("UNCHECKED %s: not probed -- no consent recorded for this seat "
-                             "(approve it first: consult.py probe --seats %s --allow-seat %s)" % (n, n, n))
-                continue
-            allowed.append((n, s_))
-            runners[n] = (lambda _env: (lambda a, p_, timeout=300:
-                                        codex_runner(a, p_, timeout=timeout, env=_env)))(
-                consult.build_env(s_, cfg))
-        seats = allowed
-        if not seats:
-            return probs, lines
-    else:
-        runners = {n: runner for n, _s in seats}
+    may_contact = consented or consult.consented
+    allowed = []
+    for n, s_ in seats:
+        if not may_contact(cfg, n):
+            probs.append("UNCHECKED %s: not probed -- no consent recorded for this seat "
+                         "(approve it first: consult.py probe --seats %s --allow-seat %s)" % (n, n, n))
+            continue
+        allowed.append((n, s_))
+        if runner is None:
+            exe, _how = consult.seat_binary(cfg, n)
+            runners[n] = (lambda _env, _exe, _seat: (lambda a, p_, timeout=300: codex_runner(
+                a, p_, timeout=timeout, env=_env, exe=_exe, seat=_seat)))(
+                consult.build_env(s_, cfg), exe, s_)
+        else:
+            runners[n] = runner
+    seats = allowed
+    if not seats:
+        return probs, lines
     argv0 = seats[0][1].get("probe_argv") or seats[0][1]["argv"]
     ctl = pong(runners[seats[0][0]], argv0, BOGUS_ID)
     if ctl != "REJECTED":
@@ -369,29 +384,32 @@ def self_test():
             return 1, "", err + "ERROR: The '%s' model is not supported" % mid
         return run
     pcfg = {"seats": {"sol": {"cli": "codex", "argv": ["codex", "exec", "-m", "gpt-6-sol"]}}}
+
+    def offline(_cfg, _name):   # the fakes above send nothing anywhere: no consent to ask for
+        return True
     expect(next_candidates("gpt-6-sol") == ["gpt-6.1-sol", "gpt-7-sol"]
            and next_candidates("gpt-6.1-sol") == ["gpt-6.2-sol", "gpt-7-sol"],
            "next candidates: minor bump and major bump")
-    p, _ = probe_next(pcfg, fake({"gpt-6-sol", "gpt-6.1-sol"}))
+    p, _ = probe_next(pcfg, consented=offline, runner=fake({"gpt-6-sol", "gpt-6.1-sol"}))
     expect(any("SUPERSEDED" in x and "gpt-6.1-sol" in x for x in p),
            "an unlisted newer id that PONGs is SUPERSEDED (the 2026-10-15 cache-lag case): %s" % p)
-    p, _ = probe_next(pcfg, fake({"gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol"}))
+    p, _ = probe_next(pcfg, consented=offline, runner=fake({"gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol"}))
     expect(any("SUPERSEDED" in x and "gpt-6.2-sol" in x for x in p),
            "follows the chain to the NEWEST live id: %s" % p)
-    p, _ = probe_next(pcfg, fake({"gpt-6-sol"}))
+    p, _ = probe_next(pcfg, consented=offline, runner=fake({"gpt-6-sol"}))
     expect(p == [], "no newer id live -> quiet (the negative control): %s" % p)
-    p, _ = probe_next(pcfg, fake({"gpt-6-sol", "gpt-6.1-sol"}, broken=True))
+    p, _ = probe_next(pcfg, consented=offline, runner=fake({"gpt-6-sol", "gpt-6.1-sol"}, broken=True))
     expect(bool(p) and all("UNCHECKED" in x for x in p),
            "a probe that cannot run is UNCHECKED, never clean: %s" % p)
-    p, _ = probe_next(pcfg, fake({"gpt-6-sol", "gpt-6.1-sol", BOGUS_ID}))
+    p, _ = probe_next(pcfg, consented=offline, runner=fake({"gpt-6-sol", "gpt-6.1-sol", BOGUS_ID}))
     expect(bool(p) and "UNCHECKED" in p[0], "a bogus id that 'PONGs' makes the probe UNCHECKED: %s" % p)
-    p, _ = probe_next(pcfg, fake({"gpt-6-sol", "gpt-6.1-sol"}, header_lies=True))
+    p, _ = probe_next(pcfg, consented=offline, runner=fake({"gpt-6-sol", "gpt-6.1-sol"}, header_lies=True))
     expect(bool(p) and all("UNCHECKED" in x for x in p),
            "a reply under the wrong `model:` header does not count: %s" % p)
     def echo_only(argv, prompt):  # bogus rejected properly; every other id: rc 0, empty stdout
         rc, out, err = fake(set())(argv, prompt)
         return (rc, out, err) if pinned_model(argv) == BOGUS_ID else (0, "", err.split("ERROR")[0])
-    p, _ = probe_next(pcfg, echo_only)
+    p, _ = probe_next(pcfg, echo_only, consented=offline)
     expect(bool(p) and "gpt-6-sol itself came back ERROR" in p[0],
            "the nonce echoed in the stderr prompt is not a reply: %s" % p)
     print("%d failure(s)" % fails)

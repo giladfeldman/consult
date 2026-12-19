@@ -70,7 +70,9 @@ codex exec --sandbox read-only --skip-git-repo-check -m <model> -   < brief
   outside its workspace, and `--add-dir` did not help (it grants write access, not read access).
   This is the one seat that takes the brief on stdin.
 - Model ids are pinned, in `seats.json` only. `scripts/model_drift.py` reports when a newer
-  one exists; an account without access gets HTTP 400 "model is not supported".
+  one exists; an account without access gets HTTP 400 "model is not supported". Its live
+  `--probe-next` check sends a short prompt to each Codex seat, so it asks for the same consent
+  as a round, resolves the CLI the way a round does and starts it through the same launcher.
 - Sol and Luna share one account quota, so swapping one for the other changes the model, not the
   wall you hit.
 - On Windows Codex can garble accented characters when it opens a file and then report every one as

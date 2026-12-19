@@ -1197,6 +1197,23 @@ def _win_api():
     k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     k32.CloseHandle.restype = wintypes.BOOL
     k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.QueryInformationJobObject.restype = wintypes.BOOL
+    k32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                              wintypes.DWORD, ctypes.c_void_p]
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.Process32FirstW.restype = wintypes.BOOL
+    k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k32.Process32NextW.restype = wintypes.BOOL
+    k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.GetProcessTimes.restype = wintypes.BOOL
+    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.c_void_p] * 4
+    k32.TerminateProcess.restype = wintypes.BOOL
+    k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     ntdll.NtResumeProcess.restype = ctypes.c_long
     ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
     return k32, ntdll
@@ -1225,6 +1242,108 @@ def _win_attach_job_and_resume(proc):
     return job or None
 
 
+def _win_job_pids(job):
+    """The process ids still running in a job (JobObjectBasicProcessIdList), or None when the
+    job cannot be queried."""
+    import ctypes
+    from ctypes import wintypes
+    n = 256
+
+    class IdList(ctypes.Structure):
+        _fields_ = [("NumberOfAssignedProcesses", wintypes.DWORD),
+                    ("NumberOfProcessIdsInList", wintypes.DWORD),
+                    ("ProcessIdList", ctypes.c_size_t * n)]
+    info = IdList()
+    if not _win_api()[0].QueryInformationJobObject(job, 3, ctypes.byref(info), ctypes.sizeof(info), None):
+        return None
+    return [int(info.ProcessIdList[i]) for i in range(min(int(info.NumberOfProcessIdsInList), n))]
+
+
+def _win_job_active(job):
+    """How many processes are still in a job (JobObjectBasicAccountingInformation), or None."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Accounting(ctypes.Structure):
+        _fields_ = [(f, ctypes.c_int64) for f in ("TotalUserTime", "TotalKernelTime",
+                                                  "ThisPeriodTotalUserTime", "ThisPeriodTotalKernelTime")] + \
+                   [(f, wintypes.DWORD) for f in ("TotalPageFaultCount", "TotalProcesses",
+                                                  "ActiveProcesses", "TotalTerminatedProcesses")]
+    info = Accounting()
+    if not _win_api()[0].QueryInformationJobObject(job, 1, ctypes.byref(info), ctypes.sizeof(info), None):
+        return None
+    return int(info.ActiveProcesses)
+
+
+def _win_descendants(proc):
+    """Open a handle to every live process started (directly or not) by `proc`, which must still
+    be running. A handle pins the process, so a PID reused later can never be hit. A process is
+    taken as a child only if it was created after its parent, which rules out a parent id left
+    over from an earlier, unrelated process."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = _win_api()[0]
+
+    class PE(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+    def created(h):
+        c, e, k, u = (wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME())
+        if not k32.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(k), ctypes.byref(u)):
+            return None
+        return (c.dwHighDateTime << 32) | c.dwLowDateTime
+
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)   # TH32CS_SNAPPROCESS
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return []
+    kids = {}
+    try:
+        e = PE()
+        e.dwSize = ctypes.sizeof(PE)
+        ok = k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            kids.setdefault(int(e.th32ParentProcessID), []).append(int(e.th32ProcessID))
+            ok = k32.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k32.CloseHandle(snap)
+    root_t = created(int(proc._handle))
+    found, queue = [], [(proc.pid, root_t)]
+    access = 0x0001 | 0x00100000 | 0x1000   # TERMINATE | SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+    while queue and len(found) < 512:
+        ppid, pt = queue.pop()
+        for pid in kids.get(ppid, ()):
+            h = k32.OpenProcess(access, False, pid)
+            if not h:
+                continue
+            t = created(h)
+            if pt is None or t is None or t < pt:
+                k32.CloseHandle(h)
+                continue
+            found.append((pid, h))
+            queue.append((pid, t))
+    return found
+
+
+def _win_finish_handles(handles, wait_ms=3000):
+    """Terminate whatever in `handles` is still running, wait for it, close every handle.
+    Returns the pids that are STILL running afterwards."""
+    k32 = _win_api()[0]
+    left = []
+    for pid, h in handles:
+        try:
+            if k32.WaitForSingleObject(h, 0) != 0:          # not signalled: still running
+                k32.TerminateProcess(h, 1)
+                if k32.WaitForSingleObject(h, wait_ms) != 0:
+                    left.append(pid)
+        finally:
+            k32.CloseHandle(h)
+    return left
+
+
 def _win_close_job(proc):
     job = getattr(proc, "_consult_job", None)
     if job:
@@ -1237,16 +1356,43 @@ def _win_close_job(proc):
 
 def _kill_tree(proc):
     """Stop a seat AND everything it started. Killing only the direct child leaves the
-    model CLI's own children running (and billing) after a timeout."""
+    model CLI's own children running (and billing) after a timeout.
+
+    CONFIRMED, NOT ASSUMED (1.2, d-cb4741): a job termination is checked by asking the job how
+    many processes it still holds, and a taskkill by its exit code and by waiting on a handle to
+    every descendant taken before it ran. Whatever is still running after that is terminated
+    through its handle. Returns the processes that could NOT be stopped (empty when all are
+    gone), which the caller reports."""
     job = getattr(proc, "_consult_job", None) if IS_WINDOWS else None
     if job:
         try:
-            if _win_api()[0].TerminateJobObject(job, 1):
+            k32 = _win_api()[0]
+            if k32.TerminateJobObject(job, 1):
                 try:
                     proc.kill()
                 except Exception:  # noqa: BLE001 -- the process may already be gone
                     pass
-                return
+                deadline = time.monotonic() + 3
+                active = _win_job_active(job)
+                while active and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    active = _win_job_active(job)
+                if active == 0:
+                    return []
+                if active is None:
+                    return ["the job could not be queried, so whether every process stopped is unconfirmed"]
+                # Still members after a "successful" terminate: stop each one by handle.
+                pids = _win_job_pids(job) or []
+                handles = []
+                for pid in pids:
+                    h = k32.OpenProcess(0x0001 | 0x00100000 | 0x1000, False, pid)
+                    if h:
+                        handles.append((pid, h))
+                left = _win_finish_handles(handles)
+                if _win_job_active(job) == 0:
+                    return []
+                return ["pid %d (still running after the job was terminated)" % p for p in left] or \
+                    ["%s process(es) still in the job" % (_win_job_active(job) or "some")]
         except Exception:  # noqa: BLE001 -- fall through to the taskkill path below
             pass
     # ON WINDOWS AN EXITED PROCESS IS NOT KILLED BY PID: its number may already belong to
@@ -1254,20 +1400,38 @@ def _kill_tree(proc):
     # parent's tree cannot be walked anyway). On POSIX the process GROUP outlives its leader,
     # so killpg still reaches a launcher's children after the launcher exits (round 5).
     if IS_WINDOWS and proc.poll() is not None:
-        return
+        return []
+    if IS_WINDOWS:
+        try:
+            handles = _win_descendants(proc)
+        except Exception:  # noqa: BLE001 -- no snapshot: taskkill's own exit code still decides
+            handles = []
+        how = "taskkill did not run"
+        try:
+            r = subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                               capture_output=True, timeout=30, creationflags=NO_WINDOW, check=False,
+                               env=build_env({}))
+            how = "taskkill exited %s" % r.returncode
+        except Exception:  # noqa: BLE001 -- the handles below still stop what was found
+            pass
+        try:
+            proc.kill()
+            proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001 -- the process may already be gone
+            pass
+        left = _win_finish_handles(handles)
+        if proc.poll() is None:
+            left.append(proc.pid)
+        return ["pid %d (still running; %s)" % (p, how) for p in left]
     try:
-        if IS_WINDOWS:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                           capture_output=True, timeout=30, creationflags=NO_WINDOW, check=False,
-                           env=build_env({}))
-        else:
-            os.killpg(proc.pid, signal.SIGKILL)
+        os.killpg(proc.pid, signal.SIGKILL)
     except Exception:  # noqa: BLE001 -- best-effort tree kill; proc.kill() below is the fallback
         pass
     try:
         proc.kill()
     except Exception:  # noqa: BLE001 -- the process may already be gone
         pass
+    return []
 
 
 def _run_proc(argv, cwd, timeout, env, stdin_text=None):
@@ -1329,18 +1493,73 @@ def kill_live_seats(round_id=None):
     return len(procs)
 
 
+# How long to wait, after a kill, for the pipes to close. A process the kill could not reach
+# can hold them open for ever; what was read by then is kept either way.
+POST_KILL_DRAIN_S = 30
+
+
+def _pump(stream, sink):
+    """Read a pipe in chunks as they arrive, so the bytes read so far survive a pipe that never
+    closes (communicate() on Windows reads to EOF in one call and keeps nothing on a timeout)."""
+    read = getattr(stream, "read1", None) or stream.read
+    try:
+        while True:
+            chunk = read(65536)
+            if not chunk:
+                break
+            sink.append(chunk)
+    except (OSError, ValueError):
+        pass
+
+
 def _wait_proc(proc, stdin_text, timeout):
     data = (stdin_text or "").encode("utf-8")
-    try:
-        out, err = proc.communicate(data, timeout=timeout)
-        timed_out = False
-        rc = proc.returncode
-    except subprocess.TimeoutExpired:
-        _kill_tree(proc)
+    outs, errs = [], []
+    readers = [threading.Thread(target=_pump, args=(proc.stdout, outs), daemon=True),
+               threading.Thread(target=_pump, args=(proc.stderr, errs), daemon=True)]
+
+    def feed():
         try:
-            out, err = proc.communicate(timeout=30)
-        except Exception:  # noqa: BLE001 -- output after a kill is optional; the timeout itself is reported
-            out, err = b"", b""
+            if data:
+                proc.stdin.write(data)
+        except (OSError, ValueError):
+            pass   # the child stopped reading (or is gone): its own output says why
+        finally:
+            try:
+                proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+    for t in readers:
+        t.start()
+    threading.Thread(target=feed, daemon=True).start()
+
+    def drained(until):
+        for t in readers:
+            t.join(max(0.0, until - time.monotonic()))
+        return not any(t.is_alive() for t in readers)
+
+    note = ""
+    deadline = time.monotonic() + timeout
+    try:
+        # Like communicate(timeout): the run is over when the process has exited AND its
+        # pipes are closed; a grandchild still holding them is still part of the run.
+        proc.wait(timeout=timeout)
+        # a short grace even at the deadline: the last bytes may still be on their way
+        if not drained(max(deadline, time.monotonic() + 2)):
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        timed_out, rc = False, proc.returncode
+    except subprocess.TimeoutExpired:
+        left = _kill_tree(proc)
+        if left:
+            note += ("\nconsult: %d process(es) started by this seat could not be stopped after "
+                     "the timeout: %s" % (len(left), "; ".join(str(x) for x in left)))
+        if not drained(time.monotonic() + POST_KILL_DRAIN_S):
+            note += ("\nconsult: the output pipes were still open %d s after the kill; the "
+                     "output read until then is kept" % POST_KILL_DRAIN_S)
+        try:
+            proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001 -- reaping is best effort; the timeout itself is reported
+            pass
         timed_out, rc = True, 124
     except BaseException:
         # Ctrl-C (or any error while waiting) must not leave the model's tool running, and
@@ -1348,9 +1567,9 @@ def _wait_proc(proc, stdin_text, timeout):
         _kill_tree(proc)
         raise
 
-    def dec(b):
-        return (b or b"").decode("utf-8", errors="replace")
-    return dec(out), dec(err), rc, timed_out
+    def dec(chunks):
+        return b"".join(chunks).decode("utf-8", errors="replace")
+    return dec(outs), dec(errs) + note, rc, timed_out
 
 
 def _run_powershell_seat(argv, cwd, timeout, env, stdin_text=None):
@@ -1442,6 +1661,18 @@ def needs_powershell(binpath):
 
 def _run_bash_seat(argv, cwd, timeout, env, stdin_text=None):
     return _run_proc(argv, cwd, timeout, env, stdin_text=stdin_text)
+
+
+def launch_seat(argv, cwd, timeout, env, stdin_text=None):
+    """THE way a seat's CLI is started, for every call site (the review, the PONG probe, the
+    auth-status probe, model_drift's live probe). argv[0] is the binary as resolved by
+    seat_binary; a .cmd/.ps1/.bat shim runs through PowerShell, anything else directly.
+    Returns (out, err, rc, timed_out)."""
+    if needs_powershell(argv[0]):
+        if stdin_text is None:
+            return _run_powershell_seat(argv, cwd, timeout, env)
+        return _run_powershell_seat(argv, cwd, timeout, env, stdin_text=stdin_text)
+    return _run_bash_seat(argv, cwd, timeout, env, stdin_text="" if stdin_text is None else stdin_text)
 
 
 EFFORT_LEVELS = {"claude": ("low", "medium", "high", "xhigh", "max"),
@@ -1594,14 +1825,9 @@ def dispatch(cfg, name, prompt, repo=None, timeout=None, extra_argv=None, stdin_
     env = env_for_cwd(seat, build_env(seat, cfg), cwd)
     t0 = time.time()
     m0 = time.monotonic()
-    if needs_powershell(binpath):
-        out, err, rc, timed_out = _run_powershell_seat(
-            argv, cwd, timeout or seat.get("timeout_s", 900), env,
-            stdin_text=stdin_text if stdin_text is not None else "")
-    else:
-        out, err, rc, timed_out = _run_bash_seat(
-            argv, cwd, timeout or seat.get("timeout_s", 900), env,
-            stdin_text=stdin_text if stdin_text is not None else "")
+    out, err, rc, timed_out = launch_seat(
+        argv, cwd, timeout or seat.get("timeout_s", 900), env,
+        stdin_text=stdin_text if stdin_text is not None else "")
     dt = time.time() - t0
     dm = time.monotonic() - m0
     if cleanup:
@@ -1807,8 +2033,7 @@ def _probe_auth_status(seat, name, binpath, env, policy="any"):
     wall; the real run meets that, and run_seat's refusal record says so verbatim.
     """
     t0 = time.time()
-    out, err, rc, to = _run_bash_seat([binpath, "auth", "status"], tempfile.gettempdir(),
-                                      60, env, stdin_text="")
+    out, err, rc, to = launch_seat([binpath, "auth", "status"], tempfile.gettempdir(), 60, env)
     dt = time.time() - t0
     try:
         st = json.loads(out or "{}")
@@ -2028,10 +2253,7 @@ def probe(cfg, name):
         cwd = tempfile.mkdtemp(prefix="consult-probe-")
         penv = env_for_cwd(seat, env, cwd)
         t0 = time.time()
-        if needs_powershell(binpath):
-            out, err, rc, to = _run_powershell_seat(argv, cwd, PROBE_TIMEOUT, penv)
-        else:
-            out, err, rc, to = _run_bash_seat(argv, cwd, PROBE_TIMEOUT, penv, stdin_text="")
+        out, err, rc, to = launch_seat(argv, cwd, PROBE_TIMEOUT, penv)
         dt = time.time() - t0
         shutil.rmtree(cwd, ignore_errors=True)
 

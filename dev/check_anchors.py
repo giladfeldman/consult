@@ -20,7 +20,10 @@ from _mutate_apply import MUTATIONS  # noqa: E402
 def target_of(mid):
     """Ask mutate.sh's own case statement which file a mutation targets."""
     sh = open(os.path.join(HERE, "mutate.sh"), encoding="utf-8").read()
-    block = sh[sh.index('  case "$m" in'):]
+    # The routing block is the `case "$m" in` whose arms set target= (another case on $m copies
+    # the installers for IA* and sits above it).
+    starts = [i for i in range(len(sh)) if sh.startswith('  case "$m" in\n', i)]
+    block = next(sh[i:] for i in starts if 'target="' in sh[i:sh.index("  esac", i)])
     block = block[:block.index("  esac")]
     for line in block.splitlines()[1:]:
         m = re.match(r"\s*([^)]+)\)\s.*target=\"([^\"]+)\"", line)
