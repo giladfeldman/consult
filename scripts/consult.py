@@ -882,21 +882,30 @@ CHALLENGE_COUNT = 3
 CHALLENGE_MAX = 8
 
 
-def challenge_count(named):
-    """How many lines to plant: one per named file, at least CHALLENGE_COUNT, at most
-    CHALLENGE_MAX."""
-    n = sum(1 for p_ in (named or []) if os.path.isfile(p_))
+def challenge_count(named, repo=None):
+    """How many lines to plant: one per named file lines can come from (inside `repo`), at
+    least CHALLENGE_COUNT, at most CHALLENGE_MAX."""
+    n = sum(1 for p_ in (named or []) if os.path.isfile(p_) and (not repo or _inside(p_, repo)))
     return min(max(CHALLENGE_COUNT, n), CHALLENGE_MAX)
 
 
 def named_not_checked(named, repo, challenge):
-    """The files the brief names (inside `repo`) that no planted line comes from: reading them
-    is unproven. Sorted repo-relative paths."""
-    if not repo:
-        return []
+    """The files the brief names that no planted line comes from: reading them is unproven.
+    Lines are planted only from files inside `repo`, so a named file outside it (or any named
+    file when there is no `repo`) is always listed (review 2026-12-20, finding 5). Sorted:
+    repo-relative paths inside `repo`, absolute paths (forward slashes) outside it."""
     got = {c["file"] for c in (challenge or [])}
-    return sorted({os.path.relpath(p_, repo).replace("\\", "/") for p_ in (named or [])
-                   if os.path.isfile(p_) and _inside(p_, repo)} - got)
+    out = set()
+    for p_ in named or []:
+        if not os.path.isfile(p_):
+            continue
+        if repo and _inside(p_, repo):
+            rel = os.path.relpath(p_, repo).replace("\\", "/")
+            if rel not in got:
+                out.add(rel)
+        else:
+            out.add(os.path.abspath(p_).replace("\\", "/"))
+    return sorted(out)
 
 
 def build_challenge(repo, rng_seed, count=2, min_len=45, max_len=400, named=None, exclude=(),
@@ -1769,7 +1778,8 @@ def effort_for(cfg, name, cli_spec=None, stands_in_for=None):
                          % (conf,))
     sources = [("--effort", _effort_spec_map(cfg, cli_spec)),
                ("CONSULT_EFFORT", _effort_spec_map(cfg, os.environ.get("CONSULT_EFFORT", ""))),
-               ("config 'effort'", {k: v for k, v in (conf or {}).items()
+               ("config 'effort'", {((resolve_alias(cfg, k) if k != "*" else None) or k): v
+                                    for k, v in (conf or {}).items()
                                     if not str(k).startswith("_")})]
     for label, levels in sources:
         for k in (name, stands_in_for, "*"):
@@ -2119,7 +2129,8 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
                      suspended=raw.get("suspended", False))
     res.update({"seat": name, "provider": seat["provider"], "display": seat["display"],
                 "seconds": raw["seconds"], "rc": raw["rc"], "resolved": raw["resolved"],
-                "stderr": raw["stderr"][-2000:], "raw_stdout": raw["stdout"]})
+                "stderr": raw["stderr"][-2000:], "raw_stdout": raw["stdout"],
+                "served_banner": served_by_banner(raw["stderr"])})
 
     # THE BRIEF DECLINED AS AN INJECTION (measured on Sonnet 2026-09-21). The user-turn pointer
     # is the only place the task is stated, so a careful model can read it as a third party
@@ -2147,6 +2158,7 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
         res_r.update({"seat": name, "provider": seat["provider"], "display": seat["display"],
                       "seconds": raw["seconds"] + raw_r["seconds"], "rc": raw_r["rc"],
                       "resolved": raw_r["resolved"], "stderr": raw_r["stderr"][-2000:],
+                      "served_banner": served_by_banner(raw_r["stderr"]),
                       "raw_stdout": raw_r["stdout"], "recovery_attempted": "seat-role",
                       "first_attempt_verdict": V.BRIEF_DECLINED,
                       "recovered": res_r["verdict"] == V.OK})
@@ -2176,6 +2188,7 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
                          "display": seat["display"],
                          "seconds": raw["seconds"] + raw2["seconds"], "rc": raw2["rc"],
                          "resolved": raw2["resolved"], "stderr": raw2["stderr"][-2000:],
+                         "served_banner": served_by_banner(raw2["stderr"]),
                          "raw_stdout": raw2["stdout"],
                          "recovery_attempted": "resume", "recovered": True})
             res = res2
@@ -2221,7 +2234,10 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
                          or ("none: the tool's own default, not chosen" if effort is None
                              else "caller")}
     res.setdefault("model", seat_model(seat))
-    _served = served_by_banner(res.get("stderr")) if seat.get("cli") == "codex" else {}
+    # Read from the whole stderr before the kept copy was cut to its tail (review 2026-12-20,
+    # finding 2: the banner comes first, and a long run pushed it out of the last 2000 chars).
+    _served = (res.pop("served_banner", None) or {}) if seat.get("cli") == "codex" else {}
+    res.pop("served_banner", None)
     if _served:
         res["served"] = _served
         if (effort and effort != EFFORT_DEFAULT and _served.get("effort")
@@ -3774,7 +3790,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                                + [V._norm_quote(x[2]) for x in used.get(_s, []) if len(x) > 2])
         challenges[_s] = (build_challenge(repo, seat_nonce(_seat_key(nonce, _s, generations),
                                                            "challenge:" + _s),
-                                          count=challenge_count(named_paths), named=named_paths,
+                                          count=challenge_count(named_paths, repo), named=named_paths,
                                           exclude=_taken, avoid_text=_avoid_all)
                           if repo else [])
     _n = [len(challenges.get(_e["seat"]) or []) for _e in roster]
@@ -3866,7 +3882,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                                      if len(x) > 2])
                 new = build_challenge(repo, seat_nonce(_seat_key(nonce, seat_name, generations),
                                                        "challenge:attempt:%d:%s" % (att, seat_name)),
-                                      count=challenge_count(named_paths), named=named_paths, exclude=taken,
+                                      count=challenge_count(named_paths, repo), named=named_paths, exclude=taken,
                                       avoid_text=avoid)
                 if not new:
                     return None
@@ -4100,6 +4116,17 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     # as a small round, not a round that lost five seats before it started. (Round 31.)
     attempted = len(results) + len([n for n in probe_refusals
                                     if n not in [r["seat"] for r in results]])
+    # EXIT 6 FROM THE CHALLENGE EACH ANSWER WAS GRADED ON (review 2026-12-20, finding 1): a
+    # transient retry draws new lines and may lose a file whose only line the failed attempt
+    # used, so the planned draw is not what was checked.
+    _graded = {}
+    for _r in results:
+        if _r and "challenge_used" in _r:
+            _graded[_r["seat"]] = _r["challenge_used"]
+    _nnc = sorted({f_ for _e in roster
+                   for f_ in named_not_checked(named_paths, repo,
+                                               _graded.get(_e["seat"], challenges.get(_e["seat"])))})
+    meta["named_not_checked"] = _nnc or None
     # PER-FINDING EVIDENCE LABELS. Code checks every `> ` quote against the cited file; a
     # finding with no verified quote and no reproduction step is labelled UNSUPPORTED (opinion).
     # Labels only: never a verdict change, never a dropped finding, never a command run.
@@ -4340,7 +4367,7 @@ def _debate_cmd(cfg, a):
         print("consult: DEBATE NOT STARTED -- %s" % e)
         print("consult: no seat was contacted.")
         return 3
-    _why = _effort_gate(cfg, list(dcfg["debaters"]), getattr(a, "effort", None))
+    _why = _effort_gate(cfg, debate_effort_names(dcfg), getattr(a, "effort", None))
     if _why:
         print("consult: DEBATE NOT STARTED -- %s (the judge runs at debate.judge_effort)." % _why)
         print("consult: no seat was contacted.")
@@ -4357,9 +4384,10 @@ def _debate_cmd(cfg, a):
           "plus one short liveness check per seat per stage. Claims settled early use fewer."
           % (D.max_calls(dcfg), len(dcfg["debaters"]), 1 + dcfg["max_rounds"],
              " + guard judge" if dcfg["guard_judge"] else ""))
-    if "%s=" % dcfg["judge"] in os.environ.get("CONSULT_EFFORT", ""):
-        print("consult debate: WARNING CONSULT_EFFORT sets the judge seat's effort, and it "
-              "overrides debate.judge_effort for this run")
+    _jw = judge_effort_warning(dcfg, os.environ.get("CONSULT_EFFORT", ""),
+                               getattr(a, "effort", None) or "")
+    if _jw:
+        print("consult debate: WARNING %s" % _jw)
     if a.dry_run:
         path = os.path.join(a.out_dir, "stage1-brief.md")
         with io.open(path, "w", encoding="utf-8") as fh:
@@ -4432,9 +4460,54 @@ EFFORT_HELP = ("reasoning effort for every seat (low, medium, high, xhigh, max, 
                "the config's effort object states one for every seat")
 
 
+def debate_effort_names(dcfg):
+    """The seats a debate asks at a stated effort it does not set itself: the debaters and the
+    guard judge (the judge runs at debate.judge_effort). Review 2026-12-20, finding 3: a guard
+    judge outside the debaters escaped the gate."""
+    names = list(dcfg["debaters"]) + ([dcfg["guard_judge"]] if dcfg.get("guard_judge") else [])
+    return [n for n in dict.fromkeys(names) if n != dcfg.get("judge")]
+
+
+def judge_effort_warning(dcfg, env_spec, cli_spec):
+    """The warning when CONSULT_EFFORT or --effort names the judge: the judge keeps
+    debate.judge_effort, so that level is not used (review 2026-12-20, finding 4: the old text
+    said the opposite)."""
+    named = [lbl for lbl, spec in (("CONSULT_EFFORT", env_spec), ("--effort", cli_spec))
+             if "%s=" % dcfg["judge"] in (spec or "").replace(" ", "")]
+    if not named:
+        return None
+    return ("%s names the judge seat %s; the judge runs at debate.judge_effort (%s), not at "
+            "that level" % (" and ".join(named), dcfg["judge"], dcfg.get("judge_effort")))
+
+
+def _effort_spec_problems(cfg, spec, label):
+    """A spec key that names no seat, or an empty level, is a typo that would otherwise be
+    silently ignored (review 2026-12-20, finding 7)."""
+    for part in (spec or "").replace(" ", "").split(","):
+        if not part:
+            continue
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        if not v:
+            return "%s gives %s no level (%r)" % (label, k or "a seat", part)
+        if k != "*" and (resolve_alias(cfg, k) or k) not in cfg["seats"]:
+            return "%s names %r, which is no seat or alias here" % (label, k)
+    return None
+
+
 def _effort_gate(cfg, names, spec):
     """None when every seat in `names` has a valid stated effort, else the reason to print.
     A round never runs at an effort nobody chose (owner, 1.2)."""
+    for _lbl, _sp in (("--effort", spec), ("CONSULT_EFFORT", os.environ.get("CONSULT_EFFORT", ""))):
+        _bad = _effort_spec_problems(cfg, _sp, _lbl)
+        if _bad:
+            return _bad
+    _conf = cfg.get("effort") if isinstance(cfg.get("effort"), dict) else {}
+    _bad = _effort_spec_problems(cfg, ",".join("%s=%s" % (k, v) for k, v in _conf.items()
+                                              if not str(k).startswith("_")), "config 'effort'")
+    if _bad:
+        return _bad
     names = [n for n in names if n in cfg["seats"]]
     miss = missing_effort(cfg, names, cli_spec=spec)
     if miss:
@@ -4636,7 +4709,7 @@ def main(argv=None):
             with io.open(safe_brief, encoding="utf-8", errors="replace") as _bf:
                 _btext = _bf.read()
             challenge = build_challenge(a.repo, seat_nonce(nonce, "challenge:" + key),
-                                        count=challenge_count(brief_named_paths(_btext, a.repo)),
+                                        count=challenge_count(brief_named_paths(_btext, a.repo), a.repo),
                                         named=brief_named_paths(_btext, a.repo),
                                         avoid_text=V._norm_quote(_btext))
             print("consult: planted %d verbatim-quote challenge(s)" % len(challenge)
@@ -4648,7 +4721,7 @@ def main(argv=None):
             # A retry gets lines neither attempt has been shown (see run_round).
             _shown.extend(prev or [])
             new = build_challenge(a.repo, seat_nonce(nonce, "challenge:attempt:%d:%s" % (att, key)),
-                                  count=challenge_count(brief_named_paths(_btext, a.repo)), named=brief_named_paths(_btext, a.repo),
+                                  count=challenge_count(brief_named_paths(_btext, a.repo), a.repo), named=brief_named_paths(_btext, a.repo),
                                   exclude=[(c["file"], c["line"]) for c in _shown],
                                   avoid_text="\n".join([V._norm_quote(_btext)]
                                                        + [V._norm_quote(c["text"]) for c in _shown]))
@@ -4679,8 +4752,8 @@ def main(argv=None):
             print("   evidence: %s" % F.summary_line(_ev))
         if r["verdict"] != V.OK:
             return 1
-        _unchecked = named_not_checked(brief_named_paths(_btext, a.repo), a.repo, challenge) \
-            if a.repo else []
+        _unchecked = named_not_checked(brief_named_paths(_btext, a.repo), a.repo,
+                                       r.get("challenge_used", challenge))
         if _unchecked:
             print("consult: NOT PROVEN READ -- no line could be planted from %s, so reading it is "
                   "not checked (exit 6; the answer is kept)" % ", ".join(_unchecked))

@@ -44,7 +44,11 @@ every seat, or per seat (`sonnet=xhigh,sol=high`). A substitute runs at the leve
 it stands in for. Each seat's line, ROUND.json and the seat's row say the model asked for, the
 level and where it came from; for Codex, the model and level the tool itself reported are read back
 and a mismatch is a warning. Measured 2026-12-19: Claude ignores an unknown level with only a
-warning, so consult checks the level before anything starts.
+warning, so consult checks the level before anything starts; a seat name or alias it does not know
+in `--effort`, `CONSULT_EFFORT` or the config, or an empty level, also stops the run (exit 3). A
+debate's guard judge needs a level like the debaters; the judge keeps `debate.judge_effort`.
+The short liveness check before a round (`probe`) asks for one word at the tool's own effort: it
+is not a consult and its answer is never graded or reported.
 
 **Do not run a round detached or in the background.** Measured 2026-08-25 on Windows: launched
 detached, two of three seats died identically (exit 3221225794, 0 characters, empty stderr, both at
@@ -81,7 +85,10 @@ not logged in), `--no-reframe`, `--no-brief-check`.
 
 Exit codes: 0 complete, 2 incomplete (fewer providers than asked), 3 precondition failed (including
 no effort level stated), 4 login needed, 5 consent needed, 6 complete but a file the brief names got
-no planted line, so reading it is unproven (`named_not_checked` in ROUND.json; answers kept). A precondition failure prints `ROUND NOT STARTED`; it is never a model or
+no planted line, so reading it is unproven (`named_not_checked` in ROUND.json; answers kept).
+Lines are planted only from files inside `--repo`, so a named file outside it (or any named file
+when there is no `--repo`) always counts; and it is judged on the lines each answer was actually
+graded against (a retry draws new ones). A precondition failure prints `ROUND NOT STARTED`; it is never a model or
 quota problem.
 
 ## Interruptions

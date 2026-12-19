@@ -969,6 +969,17 @@ MUTATIONS = {
               '            res["_effort_unsaid"] = ("asked for effort %s, the tool reports %s"')],
     # OD11 a bare --effort overrides the judge's own level
     "OD11": [('        if _ov.get(entry["seat"]) or _ov.get(entry.get("substituted_for")):', "        if False:")],
+    # --- 2026-12-20: cross-model review of 1.2 (tests/test_review_r1_20261220.py)
+    'RV1': [('_graded.get(_e["seat"], challenges.get(_e["seat"])))})', 'challenges.get(_e["seat"]))})')],
+    'RV2': [('r.get("challenge_used", challenge))', 'challenge)')],
+    'RV3': [('"served_banner": served_by_banner(raw["stderr"])})', '"served_banner": served_by_banner(raw["stderr"][-2000:])})')],
+    'RV4': [('    names = list(dcfg["debaters"]) + ([dcfg["guard_judge"]] if dcfg.get("guard_judge") else [])', '    names = list(dcfg["debaters"])')],
+    'RV5': [('    if not named:\n        return None\n    return ("%s names the judge seat', '    return None\n    return ("%s names the judge seat')],
+    'RV6': [('            out.add(os.path.abspath(p_).replace("\\\\", "/"))', '            pass')],
+    'RV7': [(' and (not repo or _inside(p_, repo)))', ')')],
+    'RV8': [('        if k != "*" and (resolve_alias(cfg, k) or k) not in cfg["seats"]:', '        if False:')],
+    'RV9': [('if not str(k).startswith("_")), "config \'effort\'")', 'if False), "config \'effort\'")')],
+    'RV10': [('{((resolve_alias(cfg, k) if k != "*" else None) or k): v', '{k: v')],
 }
 
 

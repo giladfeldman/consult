@@ -1,10 +1,12 @@
 """Consent, resume, round state and the project-settings guard (1.2 debt batch C, 2026-12-19).
 One probe per member of each defect class; a test that also passed on the code before the fix
 is a control, and says so. Mutations RS1..RS22 in dev/_mutate_apply.py break each guard."""
+import importlib.util
 import io
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 
@@ -188,7 +190,7 @@ def test_yes_approves_each_substitute_the_round_needs(tmp_path, monkeypatch):
     granted = []
     monkeypatch.setattr(C, "record_consent", lambda cfg_, names: granted.extend(names))
     rc = C.main(["round", "--seats", "sonnet", "--brief", _brief(tmp_path),
-                 "--out-dir", str(tmp_path / "o"), "--yes"])
+                 "--out-dir", str(tmp_path / "o"), "--yes", "--effort", "high"])
     assert rc == 0 and "haiku" in granted, (rc, granted)
 
 
@@ -198,7 +200,7 @@ def test_yes_stops_when_an_approved_seat_is_still_refused(tmp_path, monkeypatch)
     monkeypatch.setattr(C, "run_round", rr)
     monkeypatch.setattr(C, "record_consent", lambda cfg_, names: None)
     rc = C.main(["round", "--seats", "sonnet", "--brief", _brief(tmp_path),
-                 "--out-dir", str(tmp_path / "o"), "--yes"])
+                 "--out-dir", str(tmp_path / "o"), "--yes", "--effort", "high"])
     assert rc == 5 and len(calls) == 2
 
 
@@ -208,7 +210,7 @@ def test_without_yes_a_needed_substitute_is_asked_about(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "run_round", rr)
     monkeypatch.setattr(C, "record_consent", lambda cfg_, names: None)
     rc = C.main(["round", "--seats", "sonnet", "--brief", _brief(tmp_path),
-                 "--out-dir", str(tmp_path / "o")])
+                 "--out-dir", str(tmp_path / "o"), "--effort", "high"])
     assert rc == 5 and len(calls) == 1
 
 
@@ -528,6 +530,19 @@ def test_probe_launches_with_the_environment_consent_checked(tmp_path, monkeypat
 
 # ============================================== d-a291b8 each tool's own settings discovery
 
+# Reading Codex's trust table exactly needs a TOML reader (tomllib, Python 3.11+). Without one
+# consult falls back to the wider walk and refuses on every .codex folder it finds (safe side);
+# test_codex_trust_without_a_toml_reader_takes_the_safe_side covers that path on every Python.
+_TOML = pytest.mark.skipif(importlib.util.find_spec("tomllib") is None,
+                           reason="no TOML reader before Python 3.11: the safe-side fallback applies")
+
+
+def test_codex_trust_without_a_toml_reader_takes_the_safe_side(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "tomllib", None)   # import tomllib now raises ImportError
+    assert _codex_tree(tmp_path, monkeypatch, {"outer/proj/sub": "trusted"}) == [
+        "outer", "outer/proj", "outer/proj/sub"]
+
+
 def _codex_tree(tmp_path, monkeypatch, trust):
     """outer/.codex, outer/proj (git) /.codex, outer/proj/sub/.codex; cwd outer/proj/sub."""
     home = tmp_path / "codexhome"
@@ -547,20 +562,24 @@ def _codex_tree(tmp_path, monkeypatch, trust):
         "\\", "/") for f in found)
 
 
+@_TOML
 def test_codex_settings_of_an_untrusted_project_are_not_refused(tmp_path, monkeypatch):
     assert _codex_tree(tmp_path, monkeypatch, {}) == []
 
 
+@_TOML
 def test_codex_settings_above_the_project_root_are_not_refused(tmp_path, monkeypatch):
     assert _codex_tree(tmp_path, monkeypatch, {"outer/proj": "trusted"}) == [
         "outer/proj", "outer/proj/sub"]
 
 
+@_TOML
 def test_codex_settings_of_an_untrusted_subfolder_are_not_refused(tmp_path, monkeypatch):
     assert _codex_tree(tmp_path, monkeypatch, {"outer/proj": "trusted",
                                                "outer/proj/sub": "untrusted"}) == ["outer/proj"]
 
 
+@_TOML
 def test_codex_trust_above_the_project_root_loads_nothing(tmp_path, monkeypatch):
     """Measured on codex-cli 0.179.0 (2026-12-19): trusting the folder above the project root
     loaded neither that folder's settings nor the project's (mutation RS20 survived without
@@ -568,6 +587,7 @@ def test_codex_trust_above_the_project_root_loads_nothing(tmp_path, monkeypatch)
     assert _codex_tree(tmp_path, monkeypatch, {"outer": "trusted"}) == []
 
 
+@_TOML
 def test_codex_trust_on_a_subfolder_only_does_not_load_the_root(tmp_path, monkeypatch):
     assert _codex_tree(tmp_path, monkeypatch, {"outer/proj/sub": "trusted"}) == [
         "outer/proj/sub"]
@@ -601,6 +621,7 @@ def _codex_tree_raw(tmp_path, monkeypatch, key):
 _WIN = pytest.mark.skipif(os.name != "nt", reason="Windows path spelling")
 
 
+@_TOML
 @_WIN
 @pytest.mark.parametrize("spell", [
     lambda p: p.replace("\\", "/"),
@@ -611,6 +632,7 @@ def test_a_codex_trust_key_codex_ignores_is_not_read_as_trust(tmp_path, monkeypa
     assert _codex_tree_spelled(tmp_path, monkeypatch, spell) == []
 
 
+@_TOML
 @_WIN
 @pytest.mark.parametrize("spell", [lambda p: p, lambda p: p.lower()], ids=["exact", "lower-case"])
 def test_control_a_codex_trust_key_codex_honours_is_read_as_trust(tmp_path, monkeypatch, spell):

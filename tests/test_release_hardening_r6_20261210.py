@@ -246,7 +246,8 @@ def test_the_single_seat_command_reports_a_refused_seat(tmp_path, monkeypatch, c
     def refused(cfg_, name, *a, **k):
         raise C.ProjectConfigRefused(name, [str(tmp_path / "opencode.json")])
     monkeypatch.setattr(C, "run_seat", refused)
-    rc = C.main(["run", "--seat", "free", "--brief", str(brief), "--out-dir", str(tmp_path / "o")])
+    rc = C.main(["run", "--seat", "free", "--brief", str(brief), "--out-dir", str(tmp_path / "o"),
+                 "--effort", "default"])
     assert rc == 3 and "NOT SENT" in capsys.readouterr().out
 
 

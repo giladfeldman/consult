@@ -61,7 +61,7 @@ def test_run_seat_retries_once_with_the_seat_role_in_the_system_prompt(monkeypat
     calls = []
 
     def fake_dispatch(cfg, name, prompt, repo=None, timeout=None, extra_argv=None,
-                      stdin_text=None, read_dirs=None):
+                      stdin_text=None, read_dirs=None, effort=None):
         calls.append({"extra_argv": extra_argv, "read_dirs": read_dirs})
         out = DECLINED if len(calls) == 1 else "first answer"
         return {"stdout": out, "stderr": "", "rc": 0, "timed_out": False, "seconds": 1.0,

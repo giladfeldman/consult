@@ -355,9 +355,10 @@ def test_a_precondition_failure_never_renders_as_a_vendor_problem():
     src = io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "consult.py"),
                   encoding="utf-8").read()
     assert "ROUND NOT STARTED" in src
-    # BOTH entry points that take a brief -- `round` and `run`. Asserting a single
-    # occurrence let mutation U8 strip one and stay green, because the other matched.
-    assert src.count("this is not a model or quota failure") == 2, (
+    # EVERY site that stops a brief before dispatch -- `run`, and `round` both at its effort
+    # gate (1.2) and at its preconditions. Asserting a single occurrence let mutation U8 strip
+    # one and stay green, because another matched.
+    assert src.count("this is not a model or quota failure") == 3, (
         "every entry point that takes a brief must rule out the subsystem the symptom "
         "points at; found %d" % src.count("this is not a model or quota failure"))
 

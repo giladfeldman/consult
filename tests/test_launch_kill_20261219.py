@@ -104,7 +104,7 @@ def test_dispatch_and_pong_probe_route_by_extension(monkeypatch, ext):
     cfg = _cfg()
     name = next(n for n, s in cfg["seats"].items() if s.get("cli") == "codex")
     monkeypatch.setattr(C, "seat_binary", lambda cfg_, n: ("C:/tools/codex" + ext, "path_hint"))
-    monkeypatch.setattr(C, "project_config_files", lambda seat, cwd: [])
+    monkeypatch.setattr(C, "project_config_files", lambda *a, **k: [])
     C.dispatch(cfg, name, "prompt", repo=tempfile.gettempdir(), stdin_text="brief text")
     assert calls and calls[-1][0] == want, calls
     cfg["seats"][name]["probe_mode"] = "pong"

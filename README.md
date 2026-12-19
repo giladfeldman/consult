@@ -319,8 +319,8 @@ python scripts/consult.py debate --frame claims.json --evidence paper.txt --out-
 
 Exit codes: 0 complete; 2 incomplete (fewer providers answered than asked); 3 not started (a
 precondition, named, such as no effort level); 4 not started (a requested model is not signed in);
-5 not started (consent needed); 6 complete, but a file the brief names got no planted line, so its
-reading is unproven. Other commands exit 0 on success and nonzero otherwise. Details: [SKILL.md](SKILL.md).
+5 not started (consent needed); 6 complete, but a file the brief names got no planted line (for
+example a file outside `--repo`), so its reading is unproven. Other commands exit 0 on success and nonzero otherwise. Details: [SKILL.md](SKILL.md).
 
 ## Updating and removing
 

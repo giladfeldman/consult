@@ -21,7 +21,7 @@ def test_the_single_seat_command_plants_a_file_challenge(tmp_path, monkeypatch):
         return _row(cfg_, name, V.OK)
     monkeypatch.setattr(C, "run_seat", seat)
     rc = C.main(["run", "--seat", "sonnet", "--brief", str(brief), "--out-dir",
-                 str(tmp_path / "o"), "--repo", str(repo)])
+                 str(tmp_path / "o"), "--repo", str(repo), "--effort", "high"])
     assert rc == 0, "control: the stub answered OK"
     assert got.get("challenge") and all(c["file"] == "mod.py" for c in got["challenge"]), got
 

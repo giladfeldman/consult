@@ -80,6 +80,10 @@ suite on disk is listed here (a test checks that the list is complete):
   delivered-not-read, a preapproved seat pinned on first use, and explicit effort (required, the
   measured levels, a substitute's inherited level, the judge's own, Codex's banner read back);
   mutations OD1-OD11
+- `test_review_r1_20261220.py` - fixes from the cross-model review of 1.2: exit 6 from the lines
+  each answer was graded on, Codex's banner read before stderr is cut, the guard judge's effort,
+  the judge-effort warning, named files outside `--repo`, effort-spec typos and config aliases;
+  mutations RV1-RV10
 - `test_drift_forbidden_20261219.py` - `model_drift --probe-next` never contacts a seat a
   `forbidden` rule names
 - `test_model_drift_skip_20261219.py` - `model_drift --scan` honours the configured skip list (a
@@ -141,5 +145,5 @@ suite on disk is listed here (a test checks that the list is complete):
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 373 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 383 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

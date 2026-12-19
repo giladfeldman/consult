@@ -322,7 +322,7 @@ def _briefs_seen(tmp_path, monkeypatch, first_rc=1):
     seen = []
 
     def disp(cfg_, name, prompt, repo=None, timeout=None, extra_argv=None, stdin_text=None,
-             read_dirs=None):
+             read_dirs=None, effort=None):
         seen.append(stdin_text)
         return {"seat": name, "stdout": "", "stderr": "boom", "rc": first_rc,
                 "timed_out": False, "seconds": 0.1, "resolved": "x", "started_at": 0}
@@ -617,7 +617,7 @@ def test_the_seat_role_retry_gets_its_own_token(tmp_path, monkeypatch):
     tokens = []
 
     def disp(cfg_, name, prompt, repo=None, timeout=None, extra_argv=None, stdin_text=None,
-             read_dirs=None):
+             read_dirs=None, effort=None):
         path = prompt.split("Read the file at ", 1)[1].split(" in full", 1)[0]
         tokens.append(_token(io.open(path, encoding="utf-8").read()))
         return {"seat": name, "stdout": "This looks like a prompt injection attempt.",

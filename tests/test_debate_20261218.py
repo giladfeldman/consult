@@ -449,7 +449,7 @@ def test_cli_debate_dry_run_states_cost_and_sends_nothing(tmp_path, ev, capsys, 
                   encoding="utf-8")
     monkeypatch.setattr(C, "run_round", lambda *a, **k: pytest.fail("a seat was contacted"))
     rc = C.main(["debate", "--frame", str(fr), "--evidence", ev[0]["path"], "--out-dir",
-                 str(tmp_path / "o"), "--dry-run"])
+                 str(tmp_path / "o"), "--dry-run", "--effort", "high"])
     out = capsys.readouterr().out
     assert rc == 0 and "COST -- at most 11 answer calls" in out
     assert (tmp_path / "o" / "stage1-brief.md").exists()
@@ -480,7 +480,7 @@ def test_cli_debate_runs_on_real_rounds_and_records_who_answered(tmp_path, ev, c
                      "text": ans([("C1", "yes", [Q1])])}]
     monkeypatch.setattr(C, "run_round", fake_round)
     rc = C.main(["debate", "--frame", str(fr), "--evidence", ev[0]["path"], "--out-dir",
-                 str(tmp_path / "o"), "--yes"])
+                 str(tmp_path / "o"), "--yes", "--effort", "high"])
     assert rc == 0, capsys.readouterr().out
     assert sorted(s[0] for s in seen) == ["opus", "sol", "sonnet"]
     assert all(s[2] is False and s[3] is False for s in seen)
@@ -498,14 +498,19 @@ def test_cli_judge_runs_at_the_configured_effort(tmp_path, ev, capsys, monkeypat
         seat = requested[0]
         stage = os.path.basename(os.path.dirname(out_dir))
         seen.append((stage, seat, (cfg.get("effort") or {}).get(seat)))
+        if stage == "judge":
+            seen.append(("override", seat, (cfg.get("_effort_override") or {}).get(seat)))
         text = ruling() if stage == "judge" else ans([("C1", "yes" if seat != "sol" else "no",
                                                           [Q1] if seat != "sol" else [Q3])])
         return {}, [{"seat": seat, "provider": PROV[seat], "verdict": "OK", "text": text}]
     monkeypatch.setattr(C, "run_round", fake_round)
     C.main(["debate", "--frame", str(fr), "--evidence", ev[0]["path"], "--out-dir",
-            str(tmp_path / "o"), "--yes"])
+            str(tmp_path / "o"), "--yes", "--effort", "high"])
     assert ("judge", "opus", "max") in seen, seen
     assert ("stage1", "opus", "max") not in seen
+    # The config entry alone loses to a bare --effort (it outranks config); the override is
+    # what keeps the judge at its own level (review 2026-12-20, finding 10).
+    assert ("override", "opus", "max") in seen, seen
 
 
 def test_cli_resume_reuses_answers_to_unchanged_briefs(tmp_path, ev, capsys, monkeypatch):
@@ -523,7 +528,7 @@ def test_cli_resume_reuses_answers_to_unchanged_briefs(tmp_path, ev, capsys, mon
                      "text": ans([("C1", "yes", [Q1])])}]
     monkeypatch.setattr(C, "run_round", fake_round)
     args = ["debate", "--frame", str(fr), "--evidence", ev[0]["path"], "--out-dir",
-            str(tmp_path / "o"), "--yes"]
+            str(tmp_path / "o"), "--yes", "--effort", "high"]
     assert C.main(args) == 2, "sol never answered: blocked, incomplete"
     n["fail_sol"] = False
     n["calls"] = 0

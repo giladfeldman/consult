@@ -199,7 +199,7 @@ def test_opencode_is_not_told_to_use_a_copy_that_failed(kind, tmp_path):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_opencode_uses_a_shared_copy_that_did_land(kind, tmp_path):
+def test_opencode_uses_a_common_copy_that_did_land(kind, tmp_path):
     """Control: claude failed, codex landed, so OpenCode reads the codex copy."""
     home = tmp_path / "home"
     _foreign_skill(home)

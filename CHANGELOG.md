@@ -2,6 +2,15 @@
 
 ## 1.2.0 - unreleased
 
+- **Cross-model review of 1.2 (Sonnet, 2026-12-20), fixed before release.** Exit 6 is judged on
+  the lines each answer was graded against, not the first draw (a transient retry draws new ones
+  and could drop a file); Codex's start-up report is read before stderr is cut to its tail (a long
+  run lost it, so a wrong effort went unflagged); a debate's guard judge outside the debaters needs
+  a stated level; the debate warning about the judge's level now says the judge keeps
+  `debate.judge_effort` (it said the reverse); a named file outside `--repo` counts as unchecked
+  (exit 6); an effort spec naming no known seat, or an empty level, stops the run (exit 3), and
+  config `effort` keys may be aliases.
+
 - **Effort is explicit.** `round`, `run` and `debate` take `--effort` (`low`, `medium`, `high`,
   `xhigh`, `max`, or `default` for the tool's own; one level for every seat or `seat=level` pairs).
   A seat with no stated level from `--effort`, `CONSULT_EFFORT` or the config is not started
