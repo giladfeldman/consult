@@ -188,7 +188,8 @@ def test_a_seat_run_again_on_resume_gets_a_new_token_and_lines(tmp_path, monkeyp
     _stub_probe(monkeypatch)
     seen = []
 
-    def seat(cfg_, name, brief_, nonce, repo=None, challenge=None, extra_read_dirs=None):
+    def seat(cfg_, name, brief_, nonce, repo=None, challenge=None, extra_read_dirs=None,
+             **_kw):
         seen.append((name, nonce, json.dumps(challenge, sort_keys=True)))
         return _row(cfg_, name, V.OK if name == "sonnet" else V.CRASHED, REVIEW)
     monkeypatch.setattr(C, "run_seat", seat)

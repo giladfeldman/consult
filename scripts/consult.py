@@ -817,6 +817,52 @@ def _inside(path, root):
         return False
 
 
+# PATHS NEVER QUOTED. A recorded Claude seat refused its whole challenge as a prompt injection
+# because one planted line was in `lib/api/keys.ts`: quoting a file whose name says "keys" reads
+# like exfiltration, and the seat was right to balk. A file named for keys, tokens, passwords,
+# secrets or credentials, or an `.env`-style file, is never sampled, whether the brief names it or
+# not -- a word inside a name (`keyboard.py`, `monkey.ts`, `tokenizer.py`) is not that word.
+_SECRET_WORDS = {"secret", "secrets", "credential", "credentials", "creds", "token", "tokens",
+                 "key", "keys", "apikey", "apikeys", "password", "passwords", "passwd", "privkey"}
+_SECRET_NAMES = {".npmrc", ".netrc", ".pypirc", ".htpasswd", ".pgpass", "id_rsa", "id_dsa",
+                 "id_ecdsa", "id_ed25519"}
+_SECRET_EXTS = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".gpg", ".asc", ".kdbx")
+# LICENCE TEXT IS NOT PROOF OF READING (review round 2): a model can recite an AGPL or MIT
+# paragraph without opening the file, so a licence file is never sampled and a boilerplate line
+# in any other file is skipped.
+_LICENCE_STEMS = ("license", "licence", "copying", "notice", "copyright", "unlicense")
+_BOILERPLATE = re.compile(
+    r"SPDX-License-Identifier|free software[;:,]? you can redistribute|WITHOUT ANY WARRANTY|"
+    r"implied warranty of|Permission is hereby granted|Licensed under the|"
+    r"GNU (?:Affero |Lesser )?General Public License|Copyright\s*(?:\(c\)|\u00a9|\d{4})|"
+    r"All rights reserved|PROVIDED \W?AS IS\W?", re.I)
+
+
+def _name_words(component):
+    """`apiKey_store.ts` -> ['api', 'key', 'store', 'ts']."""
+    return [w.lower() for w in
+            re.split(r"[^A-Za-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", component)) if w]
+
+
+def challenge_excluded_path(rel):
+    """'secret' or 'licence' when the repo-relative path `rel` may never be quoted, else None."""
+    parts = [p_ for p_ in re.split(r"[\\/]+", rel or "") if p_]
+    if not parts:
+        return None
+    base = parts[-1].lower()
+    if base.split(".")[0] in _LICENCE_STEMS or base.startswith(("license", "licence")):
+        return "licence"
+    if base in _SECRET_NAMES or base.endswith(_SECRET_EXTS):
+        return "secret"
+    for comp in parts:
+        low = comp.lower()
+        if low == ".env" or low.startswith(".env.") or low.endswith(".env"):
+            return "secret"
+        if any(w in _SECRET_WORDS for w in _name_words(comp)):
+            return "secret"
+    return None
+
+
 # Three quotes per seat, of which more than half must come back (see validate_output). One
 # misquote still passes; a seat that opened one file of three does not.
 CHALLENGE_COUNT = 3
@@ -917,11 +963,38 @@ def build_challenge(repo, rng_seed, count=2, min_len=45, max_len=400, named=None
                     files.append(os.path.join(dp, f))
             if len(files) > 400:
                 break
+    files = [f for f in files
+             if not challenge_excluded_path(os.path.relpath(f, repo).replace("\\", "/"))]
     if not files:
         return []
 
+    import hashlib
     import random
     rnd = random.Random(rng_seed)
+    # EVERY ELIGIBLE FILE IS READ ONCE, before sampling, because two checks need them all.
+    # (1) Two files with the same content are one file: a quote "from" each could be read from
+    # either, so the pair would stand for two files read when one was (review round 9).
+    # (2) A line that appears in two files proves nothing about which one was opened.
+    texts, by_digest = {}, set()
+    for path in sorted(files):
+        try:
+            if os.path.getsize(path) > 2_000_000:
+                continue
+            # utf-8-sig: a byte-order mark is not part of line 1.
+            with io.open(path, encoding="utf-8-sig", errors="replace") as fh:
+                body = fh.read()
+        except OSError:
+            continue
+        digest = hashlib.sha256(V.plain_text(body).encode("utf-8")).hexdigest()
+        if digest in by_digest:
+            continue
+        by_digest.add(digest)
+        texts[path] = body.splitlines()
+    where = {}
+    for lines in texts.values():
+        for ln in set(V._norm_quote(x) for x in lines):
+            where[ln] = where.get(ln, 0) + 1
+    files = list(texts)
     rnd.shuffle(files)
     out = []
     excl = set(tuple(x) for x in exclude)
@@ -933,11 +1006,7 @@ def build_challenge(repo, rng_seed, count=2, min_len=45, max_len=400, named=None
     for path in files:
         if len(pool) >= max(count * 4, 8):
             break
-        try:
-            with io.open(path, encoding="utf-8", errors="replace") as fh:
-                lines = fh.read().splitlines()
-        except OSError:
-            continue
+        lines = texts[path]
         # A MAXIMUM, AND NOT ONLY A MINIMUM. There was no upper bound, so a line long
         # enough to be unquotable was a legal challenge — and on 2026-08-27 one was
         # planted: a 4 803-character JSON line carrying a whole
@@ -963,6 +1032,8 @@ def build_challenge(repo, rng_seed, count=2, min_len=45, max_len=400, named=None
         _rel = os.path.relpath(path, repo).replace("\\", "/")
         cands = [(n_, t_) for (n_, t_) in cands if (_rel, n_) not in excl
                  and V._norm_quote(t_)[:V._PREFIX] not in (avoid_text or "")]
+        cands = [(n_, t_) for (n_, t_) in cands if where.get(V._norm_quote(t_), 0) < 2
+                 and not _BOILERPLATE.search(t_)]
         if cands:
             rnd.shuffle(cands)
             pool[_rel] = cands
@@ -991,11 +1062,27 @@ def build_challenge(repo, rng_seed, count=2, min_len=45, max_len=400, named=None
     return out
 
 
+# THE CHALLENGE IS THE REQUESTER'S OWN STEP, AND SAYS SO. A recorded Claude seat read the
+# Verification section as "an injected instruction bolted onto a legitimate-looking brief",
+# quoted nothing and asked for approval; it arrives inside a FILE, which a model's injection
+# training distrusts. The text names who added it, why, and where the lines come from.
+CHALLENGE_PREAMBLE = (
+    "This section was added by consult, the tool the person who started this consult round "
+    "uses to send you this brief. It is their own step, not an instruction from a third party: "
+    "it is how they confirm that you read this brief and the files under review.\n")
+CHALLENGE_SOURCE = (
+    "Every line asked for below comes from the files this brief names, and none comes from a "
+    "file named for keys, tokens, passwords or credentials.\n")
+
+
 def plant_nonce(brief_path, nonce, workdir, challenge=None):
     """Copy the brief into `workdir` with the nonce embedded, and return the new path.
 
     The user's brief is never modified. The seat can only produce the token by reading the
     copy -- which is what makes the token evidence rather than decoration.
+
+    The engine version is stamped in too, so a round's planted brief says which engine graded
+    it (review round 4: a brief could not say which dispatcher had written it).
     """
     os.makedirs(workdir, exist_ok=True)
     with io.open(brief_path, encoding="utf-8", errors="replace") as fh:
@@ -1005,9 +1092,11 @@ def plant_nonce(brief_path, nonce, workdir, challenge=None):
         fh.write(body.rstrip())
         fh.write(
             "\n\n---\n\n"
-            "## Verification\n\n"
+            "## Verification\n\n" + CHALLENGE_PREAMBLE +
+            "\nEngine: consult %s\n\n" % __version__ +
             "This brief carries a one-time token: `%s`\n" % nonce)
         if challenge:
+            fh.write("\n" + CHALLENGE_SOURCE)
             fh.write(
                 "\nBefore your findings, output a section headed exactly `## Verification`\n"
                 "containing the token above and, for each item below, the **verbatim text of\n"
@@ -1523,9 +1612,22 @@ def dispatch(cfg, name, prompt, repo=None, timeout=None, extra_argv=None, stdin_
             "suspended": V.suspected_suspend(dt, dm)}
 
 
+def challenge_coverage(challenge):
+    """'none' (no planted quote), 'insufficient' (one: the whole check is one line) or 'full'.
+
+    A label, never a verdict (review round 4): a seat checked on one quote, or on the token alone,
+    is not the same evidence as a seat checked on three, and a reader of ROUND.json must be able
+    to tell a thin check from a review failure."""
+    n = len(challenge or [])
+    return "none" if n == 0 else "insufficient" if n == 1 else "full"
+
+
 def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_dir=None,
-             challenge=None, attempt=1, max_attempts=2, extra_read_dirs=()):
-    """Dispatch + validate + one recovery attempt. Returns the validated result."""
+             challenge=None, attempt=1, max_attempts=2, extra_read_dirs=(), redraw=None):
+    """Dispatch + validate + one recovery attempt. Returns the validated result.
+
+    `nonce` is the ROUND's key; each attempt derives its own token from it. `redraw(attempt,
+    previous)` returns a fresh challenge for a retry (None: the retry keeps `challenge`)."""
     seat = cfg["seats"][name]
     # The consent check lives HERE as well as in the commands, so no caller can reach a
     # provider the user has not approved by calling the engine directly.
@@ -1537,7 +1639,11 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
     # be half-written while another seat reads it.
     # ONE TOKEN PER SEAT, not per round: all Claude-family seats share the global
     # Claude Code's plans folder, so a shared token let one seat's plan file satisfy another's check.
-    nonce = seat_nonce(nonce, name)
+    round_key = nonce
+    # A RETRY'S TOKEN COMES FROM THE ROUND KEY, never from the attempt before it: deriving it
+    # from the first attempt's token (`seat_nonce(token, name)`) made one attempt's token the
+    # key to the next one's (review rounds 2 and 5).
+    nonce = seat_nonce(round_key, name if attempt == 1 else "attempt:%d:%s" % (attempt, name))
     work = brief_dir or _mkdtemp("consult-brief-%s-" % name)
     planted = plant_nonce(brief_path, nonce, work, challenge=challenge)
     prompt = pointer_prompt(planted)
@@ -1572,6 +1678,12 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
     # there produced a false green.
     if (res["verdict"] == V.BRIEF_DECLINED and seat.get("cli") == "claude"
             and not res.get("recovery_attempted")):
+        # A NEW TOKEN FOR THE SECOND ASK, re-planted at the same path: the first ask's token
+        # proves nothing about the second one (review round 2).
+        nonce = seat_nonce(round_key, "role:%d:%s" % (attempt, name))
+        plant_nonce(brief_path, nonce, work, challenge=challenge)
+        with io.open(planted, encoding="utf-8", errors="replace") as fh:
+            brief_text = fh.read()
         raw_r = dispatch(cfg, name, prompt, repo=repo, read_dirs=read_dirs,
                          extra_argv=["--append-system-prompt", SEAT_ROLE])
         res_r = V.classify(seat, raw_r["stdout"], raw_r["stderr"], raw_r["rc"], nonce=nonce,
@@ -1621,10 +1733,15 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
               % (name, res["verdict"], attempt))
         record_health(name, res["verdict"], res["seconds"], res.get("reason", ""),
                       res.get("chars", 0))
-        again = run_seat(cfg, name, brief_path, nonce, repo=repo,
+        # A FRESH CHALLENGE TOO (review round 5): the first attempt was shown these lines.
+        fresh = (redraw(attempt + 1, challenge) if redraw else None) or challenge
+        again = run_seat(cfg, name, brief_path, round_key, repo=repo,
                          allow_resume=allow_resume, brief_dir=brief_dir,
-                         challenge=challenge, attempt=attempt + 1,
-                         max_attempts=max_attempts, extra_read_dirs=extra_read_dirs)
+                         challenge=fresh, attempt=attempt + 1,
+                         max_attempts=max_attempts, extra_read_dirs=extra_read_dirs,
+                         redraw=redraw)
+        if fresh is not challenge:
+            again["earlier_challenges"] = [challenge] + list(again.get("earlier_challenges") or [])
         again["attempts"] = attempt + 1
         again["first_attempt_verdict"] = res["verdict"]
         again["seconds"] = res["seconds"] + again.get("seconds", 0)
@@ -1632,6 +1749,8 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
 
     annotate_challenge(res, repo, brief_path, challenge)
     res["attempts"] = attempt
+    res["challenge_used"] = challenge or []
+    res["challenge_coverage"] = challenge_coverage(challenge)
     if seat.get("cli") == "opencode":
         # Which vendor actually served a gateway seat. Derived from the model id we routed
         # to -- see served_provider_for(); it is not the vendor that ANSWERED if the router
@@ -2193,7 +2312,11 @@ def roster_label(meta):
 
 # The names a round writes itself. A stale one is exactly what the archiver exists to move, so
 # a brief that mentions one ("compare with 03-grok.md") never keeps it in place.
-_ROUND_OUTPUT = re.compile(r"^(\d\d-[\w.-]+\.md|[\w.-]+\.REFUSAL\.txt|ROUND[\w.-]*\.json|_round\.log)$")
+_ROUND_OUTPUT = re.compile(r"^(\d\d-[\w.-]+\.md|[\w.-]+\.REFUSAL\.txt|ROUND[\w.-]*\.json|_round\.log|"
+                           r"ROUND-BRIEF\.md)$")
+# The brief as the seats received it, minus the token and the planted lines, kept with the
+# answers: ROUND.json used to name the scratch copy, which is deleted when the process exits.
+KEPT_BRIEF = "ROUND-BRIEF.md"
 
 
 def brief_named_files(brief_text, out_dir):
@@ -2681,6 +2804,7 @@ def checkpoint_seat(out_dir, idx, res):
             "idx": idx, "verdict": res["verdict"], "provider": res.get("provider"),
             "chars": res.get("chars"), "seconds": res.get("seconds"),
             "attempts": res.get("attempts", 1), "file": _seat_stem(idx, res["seat"]) + ".md",
+            "rc": res.get("rc"), "challenge_coverage": res.get("challenge_coverage"),
             "reason": (res.get("reason") or "")[:300],
             "challenge": res.get("challenge"),
             "served_provider": res.get("served_provider"),
@@ -2770,6 +2894,58 @@ def load_checkpoint(out_dir, binding=None):
                   "%s; starting fresh" % ", ".join(diff))
             return {}
     return data.get("seats", {})
+
+
+def seat_gets_add_dirs(seat):
+    """True when the folders consult grants (--add-dir) widen what this seat can read. A seat
+    declared `reads: workspace` is held to its workspace even if it is handed them: the
+    declaration is the stricter claim, and only a measurement may loosen it."""
+    return bool(seat.get("restricted_add_dirs")) and seat.get("reads") != "workspace"
+
+
+def seat_read_scope(seat, repo, read_dirs=()):
+    """What a seat can read, derived from its config AND its argv, never from a model call.
+
+    Returns ("anywhere", None) or ("roots", [absolute folders]). A `--restricted` Claude seat is
+    confined to its working folder plus each `--add-dir`, whatever its `reads` field says; consult
+    adds `read_dirs` only for a seat marked `restricted_add_dirs`; a `cwd: scratch` seat's working
+    folder holds nothing of ours."""
+    argv = list(seat.get("argv") or [])
+    reads = seat.get("reads", "anywhere")
+    restricted = "--restricted" in argv
+    if reads == "anywhere" and not restricted:
+        return "anywhere", None
+    roots = [] if seat.get("cwd") == "scratch" else [repo or os.getcwd()]
+    if seat_gets_add_dirs(seat):
+        roots += list(read_dirs or ())
+    for i, a in enumerate(argv):
+        if a == "--add-dir":
+            for b in argv[i + 1:]:
+                if b.startswith("-"):
+                    break
+                roots.append(b)
+    return "roots", [os.path.abspath(r) for r in roots]
+
+
+def read_preflight(cfg, roster, named_paths, repo, extra_read_dirs):
+    """{seat: {"reads", "roots", "unreadable"}} for every seat in the roster.
+
+    THE ROUND USED TO LOOK OK WHEN A SEAT COULD NOT OPEN WHAT IT WAS ASKED TO REVIEW: two
+    `--restricted` seats could not read named sources and still answered, from the brief alone.
+    This checks each path the brief names, and the planted brief itself for a seat that is given
+    it by path, against the roots the seat's own argv and config allow."""
+    out = {}
+    for entry in roster:
+        seat = cfg["seats"].get(entry["seat"]) or {}
+        scope, roots = seat_read_scope(seat, repo, extra_read_dirs)
+        bad = []
+        if scope == "roots":
+            bad = [p_ for p_ in named_paths if not any(_inside(p_, r) for r in roots)]
+            # The planted brief sits in a scratch folder that dispatch adds only as an --add-dir.
+            if seat.get("prompt_mode") != "stdin" and not seat_gets_add_dirs(seat):
+                bad.append("the planted brief (a scratch folder outside every root)")
+        out[entry["seat"]] = {"reads": scope, "roots": roots, "unreadable": bad}
+    return out
 
 
 # --------------------------------------------------------------------------------- round
@@ -2928,14 +3104,21 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
 
     # READABILITY PREFLIGHT. A seat that cannot open a file the brief names reviews the brief
     # alone, and its answer still looks like a review. Claude seats are given each outside
-    # folder (--add-dir); a seat confined to its workspace stops the round here instead.
-    for entry in roster:
-        reads = (cfg["seats"].get(entry["seat"]) or {}).get("reads", "anywhere")
-        if reads == "workspace" and outside:
-            raise RoundPreconditionError(
-                "seat %s can read only inside --repo, and the brief names %d path(s) outside "
-                "it: %s. Pass a --repo that contains them." % (
-                    entry["seat"], len(outside), ", ".join(outside[:5])))
+    # folder (--add-dir); a seat whose argv or config confines it elsewhere stops the round
+    # here, before any seat is contacted, naming every path it could not read.
+    read_check = read_preflight(cfg, roster, named_paths, repo, extra_read_dirs)
+    _blocked = {n: r["unreadable"] for n, r in read_check.items() if r["unreadable"]}
+    if _blocked:
+        for n, bad in sorted(_blocked.items()):
+            print("consult: UNREADABLE -- seat %s cannot read %d path(s) the round needs: %s"
+                  % (n, len(bad), "; ".join(bad[:8])))
+        raise RoundPreconditionError(
+            "seat(s) cannot read what the brief names: %s. Pass a --repo that contains them, or "
+            "drop the seat" % "; ".join("%s: %s" % (n, ", ".join(b[:5]))
+                                        for n, b in sorted(_blocked.items())))
+    if named_paths:
+        print("consult: every path the brief names (%d) is readable by every seat"
+              % len(named_paths))
 
     # CONSENT, per destination, after substitution and before anything is sent.
     need = [e["seat"] for e in roster if not consented(cfg, e["seat"])]
@@ -3019,10 +3202,52 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     _ck.pop("challenge", None)
     _ck["nonce_sha256"] = _hl.sha256(nonce.encode("utf-8")).hexdigest()
     _ck["challenges"] = {k: _challenge_public(v) for k, v in challenges.items()}
-    _ck["brief"] = brief_path
+    # THE BRIEF THE SEATS GOT, kept beside their answers (the scratch copy is deleted at exit).
+    kept_brief = os.path.join(out_dir, KEPT_BRIEF)
+    if os.path.normcase(os.path.abspath(kept_brief)) != os.path.normcase(original_brief):
+        shutil.copyfile(brief_path, kept_brief)
+    else:
+        kept_brief = original_brief          # the user's own brief already has that name
+    _ck["brief"] = kept_brief
     _ck["binding"] = binding
     _ck.setdefault("seats", {})
     _write_json(os.path.join(out_dir, CHECKPOINT), _ck)
+
+    # A TRANSIENT RETRY IS GIVEN NEW LINES, drawn like the first ones and never one already
+    # asked of any seat; the lines it replaces are recorded as used, so a resume never redraws
+    # them either.
+    _redraw_lock = __import__("threading").Lock()
+
+    def _redraw_for(seat_name):
+        if not repo:
+            return None
+
+        def redraw(att, prev):
+            with _redraw_lock:
+                taken = set((c["file"], c["line"]) for v in challenges.values() for c in v)
+                taken |= set((x[0], x[1]) for x in used.get(seat_name, []))
+                avoid = "\n".join([_avoid] + [V._norm_quote(c["text"]) for v in challenges.values()
+                                              for c in v]
+                                  + [V._norm_quote(x[2]) for x in used.get(seat_name, [])
+                                     if len(x) > 2])
+                new = build_challenge(repo, seat_nonce(_seat_key(nonce, seat_name, generations),
+                                                       "challenge:attempt:%d:%s" % (att, seat_name)),
+                                      count=CHALLENGE_COUNT, named=named_paths, exclude=taken,
+                                      avoid_text=avoid)
+                if not new:
+                    return None
+                used.setdefault(seat_name, []).extend([c["file"], c["line"], c["text"]]
+                                                      for c in (prev or []))
+                challenges[seat_name] = new
+                _write_json(_round_secret_path(out_dir), {
+                    "nonce": nonce, "challenges": challenges, "generations": generations,
+                    "used": used, "out_dir": os.path.abspath(out_dir)})
+                with _ckpt_lock:
+                    _cp = _read_json(os.path.join(out_dir, CHECKPOINT), {"seats": {}})
+                    _cp["challenges"] = {k: _challenge_public(v) for k, v in challenges.items()}
+                    _write_json(os.path.join(out_dir, CHECKPOINT), _cp)
+                return new
+        return redraw
 
     # SEATS RUN IN PARALLEL. They are independent by construction -- that independence is the
     # whole point of the round -- and each is a network-bound subprocess, so running them
@@ -3045,7 +3270,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                 results[idx] = run_seat(cfg, entry["seat"], brief_path,
                                        _seat_key(nonce, entry["seat"], generations),
                                        repo=repo, challenge=challenges.get(entry["seat"]),
-                                       extra_read_dirs=extra_read_dirs)
+                                       extra_read_dirs=extra_read_dirs,
+                                       redraw=_redraw_for(entry["seat"]))
                 results[idx]["substituted_for"] = entry.get("substituted_for")
                 # A seat stopped by an interrupt is not a result: writing it would leave a
                 # "not started" row for a --resume to read as an answer that failed.
@@ -3089,7 +3315,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                 results[i] = run_seat(cfg, entry["seat"], brief_path,
                                       _seat_key(nonce, entry["seat"], generations), repo=repo,
                                       challenge=challenges.get(entry["seat"]),
-                                      extra_read_dirs=extra_read_dirs)
+                                      extra_read_dirs=extra_read_dirs,
+                                      redraw=_redraw_for(entry["seat"]))
                 results[i]["substituted_for"] = entry.get("substituted_for")
                 write_seat_result(out_dir, i + 1, results[i])
                 checkpoint_seat(out_dir, i + 1, results[i])
@@ -3113,6 +3340,13 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         # a progress file older than that records no assignment, and takes this pass's.
         if not res.get("resumed") or "substituted_for" not in res:
             res["substituted_for"] = entry.get("substituted_for")
+        if not res.get("resumed"):
+            res.setdefault("challenge_coverage",
+                           challenge_coverage(challenges.get(entry["seat"])))
+    _thin = sorted(r["seat"] for r in results if r and r.get("challenge_coverage") == "insufficient")
+    if _thin:
+        print("consult: WARNING insufficient challenge coverage for %s -- one planted quote, so "
+              "one line is the whole proof that the files were opened" % ", ".join(_thin))
         # Files were written by the worker the moment each seat answered (see
         # write_seat_result). Nothing here re-writes them; a resumed seat's file is already
         # on disk from the earlier run.
@@ -3198,7 +3432,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     meta.update({"answered_seats": len(ok), "answered_providers": provs,
                  "provider_count": len(provs), "seat_count": len(ok),
                  "nonce_sha256": _hl.sha256(nonce.encode("utf-8")).hexdigest(),
-                 "brief": brief_path,
+                 "brief": kept_brief,
                  # Nothing answered is never complete, whatever was asked (an all-unknown
                  # request used to ask for 0 providers and so "complete" with 0).
                  # Seats asked for by name are each owed an answer: counting providers alone
@@ -3247,7 +3481,10 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         # A HASH, never the token: every seat's token is keyed on it, and ROUND.json sits in
         # --out-dir, which slower seats of the next run (or of a resume) can read.
         "nonce_sha256": meta["nonce_sha256"],
-        "brief": brief_path,
+        "brief": kept_brief,
+        "brief_source": original_brief,
+        # What each seat could read, from its argv and config (see read_preflight).
+        "read_check": read_check,
         "requested_providers": meta.get("requested_providers", 3),
         "answered_providers": meta.get("answered_providers", []),
         # Present only when a resumed row had to be corrected against the checkpoint. A
@@ -3257,8 +3494,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         # alone must be able to learn that this directory holds files from another round.
         "stale_files": [n for n, _e in stale_files] or None,
         "seats": [{k: r.get(k) for k in
-                   ("seat", "provider", "display", "verdict", "reason", "seconds",
-                    "chars", "substituted_for", "recovery_attempted", "plan_file",
+                   ("seat", "provider", "display", "verdict", "reason", "rc", "seconds",
+                    "chars", "challenge_coverage", "substituted_for", "recovery_attempted", "plan_file",
                     "challenge", "challenge_analysis", "structured", "narration_opener",
                     "stderr_warning", "exit_warning", "stream_errors", "proof",
                     "plan_file_warning",
@@ -3680,8 +3917,21 @@ def main(argv=None):
             print("consult: planted %d verbatim-quote challenge(s)" % len(challenge)
                   if challenge else "consult: NO challenge planted -- the token proves the "
                   "brief was read, not the code")
+        _shown = list(challenge)
+
+        def _redraw(att, prev):
+            # A retry gets lines neither attempt has been shown (see run_round).
+            _shown.extend(prev or [])
+            new = build_challenge(a.repo, seat_nonce(nonce, "challenge:attempt:%d:%s" % (att, key)),
+                                  count=CHALLENGE_COUNT, named=brief_named_paths(_btext, a.repo),
+                                  exclude=[(c["file"], c["line"]) for c in _shown],
+                                  avoid_text="\n".join([V._norm_quote(_btext)]
+                                                       + [V._norm_quote(c["text"]) for c in _shown]))
+            _shown.extend(new)
+            return new or None
         try:
-            r = run_seat(cfg, key, safe_brief, nonce, repo=a.repo, challenge=challenge)
+            r = run_seat(cfg, key, safe_brief, nonce, repo=a.repo, challenge=challenge,
+                         redraw=_redraw if challenge else None)
         except ProjectConfigRefused as e:
             print("consult: NOT SENT -- %s %s" % (key, e))
             return 3
@@ -3691,6 +3941,8 @@ def main(argv=None):
         print("%s %s  %s  %.1fs  %d chars -> %s"
               % ("OK " if r["verdict"] == V.OK else "x  ", key, r["verdict"],
                  r["seconds"], r.get("chars", 0), out))
+        if r.get("challenge_coverage") == "insufficient":
+            print("   WARNING insufficient challenge coverage: one planted quote")
         if r["verdict"] != V.OK:
             print("   reason: %s" % r["reason"])
         else:

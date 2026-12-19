@@ -141,7 +141,8 @@ def test_a_round_writes_labels_and_a_manifest_row(tmp_path, monkeypatch):
         "ok": True, "seconds": 0.1, "reason": "stub"})
     briefs_seen = []
 
-    def seat(cfg_, name, brief_, nonce, repo=None, challenge=None, extra_read_dirs=None):
+    def seat(cfg_, name, brief_, nonce, repo=None, challenge=None, extra_read_dirs=None,
+             **_kw):
         briefs_seen.append(open(brief_, encoding="utf-8").read())
         return {"seat": name, "provider": cfg_["seats"][name]["provider"], "display": name,
                 "verdict": V.OK, "reason": "", "text": ANSWER, "chars": len(ANSWER),

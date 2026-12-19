@@ -30,6 +30,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 
 # SHORTER THAN ANY REVIEW, INCLUDING ONE THAT FOUND NOTHING. `Not inside a trusted
 # directory` is 32 characters and `Not logged in` is 13; a seat that genuinely found nothing
@@ -75,6 +76,12 @@ PARTIAL_REVIEW = "PARTIAL_REVIEW"
 # is correct about the evidence but silent about the cause, so the round lost the seat with no
 # repair. run_seat answers it with ONE retry that states the seat's role in the system prompt.
 BRIEF_DECLINED = "BRIEF_DECLINED"
+# The process exited nonzero after writing a long answer, and no challenge was planted, so
+# nothing shows the answer is a review rather than a crash dump that happens to be long. Not a
+# crash (the answer is there, in the REFUSAL record, for a person to read) and not OK (a failed
+# process's output counts only with every planted quote). Not retried: asking again costs a
+# second answer to learn nothing about the first. (Review round 3, 2026-12-10.)
+UNVERIFIED_EXIT = "UNVERIFIED_EXIT"
 
 # Which verdicts a local repair can plausibly fix, and which need the user's browser.
 REPAIRABLE = {AUTH, TRUST, PROMPT_TOO_LONG, STDIN_HANG, EMPTY, NARRATION_ONLY,
@@ -90,7 +97,7 @@ TRANSIENT = {CRASHED, TIMEOUT, SUSPENDED}
 # foreground, or --resume -- and the reason string says so. A seat that said it could not
 # review was stopped by its own tool limits (a file outside its readable directories, Bash
 # disabled); asking again hits the same wall until the operator gives it access.
-NEEDS_OPERATOR = {LAUNCH_FAILED, NOT_REVIEWED, PARTIAL_REVIEW}
+NEEDS_OPERATOR = {LAUNCH_FAILED, NOT_REVIEWED, PARTIAL_REVIEW, UNVERIFIED_EXIT}
 
 # MEASURED refusal strings, each with the date and the CLI it came from. Add only strings
 # you have SEEN, with a source -- a guessed pattern that never matches is decoration, and a
@@ -140,6 +147,10 @@ _PATTERNS = [
     # one retry; the reason names the vendor's outage, not the seat's prose. Measured
     # 2026-10-06, opencode/nemotron-3-ultra-free (see extract_payload's json-stream branch).
     (CRASHED, r"Service temporarily overloaded", "opencode free model, NVIDIA upstream 503 2026-10-06"),
+    # codex exec's own line when the model is overloaded, measured in a recorded refusal: that
+    # seat was filed QUOTA because the diff it had read (echoed into stderr) quoted
+    # `out of usage`. Transient, so one retry. See strip_tool_echo for the other half.
+    (CRASHED, r"model is at capacity", "codex exec, model overloaded"),
 ]
 _COMPILED = [(v, re.compile(p, re.I), src) for (v, p, src) in _PATTERNS]
 
@@ -304,8 +315,13 @@ def extract_payload(seat, stdout, stderr=""):
             meta["interim_chars"] = sum(len(t) for t in assistant or any_text)
             return "\n".join(errors), meta
         if assistant:
-            # The last substantial assistant turn. A trailing "ok" is an acknowledgement, not
-            # the answer, so prefer the longest of the final few.
+            # THE LAST FULL ASSISTANT TEXT: a trailing "ok" is an acknowledgement, not the
+            # answer, and the longest of the final three let three short acknowledgements hide
+            # it, or an earlier long draft beat the final answer (review round 3). "Full" is
+            # the review floor; with no full text, the longest of the final few.
+            full = [t for t in assistant if len(t.strip()) >= MIN_REVIEW_CHARS]
+            if full:
+                return full[-1], meta
             tail = assistant[-3:]
             return max(tail, key=lambda t: len(t.strip())), meta
         if any_text:
@@ -347,7 +363,8 @@ def extract_payload(seat, stdout, stderr=""):
 # Named rather than indexed out of the tuple below: `is_narration_shell` needs the file:line
 # marker specifically, and `_STRONG_MARKERS[0]` would silently change meaning the day someone
 # reorders the tuple. (2026-08-25.)
-_FILE_LINE = re.compile(r"[\w./\\-]+\.(?:py|ts|tsx|js|jsx|json|md|sh|ps1|R|rb|go|rs|java):\d+")
+_FILE_LINE = re.compile(r"[\w./\\-]+\.(?i:py|ts|tsx|js|jsx|json|md|sh|ps1|r|rb|go|rs|java|txt|toml|"
+                        r"ya?ml|cfg|ini|tex|qmd|rmd|csv|sql|c|cc|cpp|h|hpp|cs|kt|swift|php):\d+")
 # TWO OR MORE CODE SPANS IS THE WEAKEST THING IN THIS FILE THAT IS CALLED STRONG. Technical
 # NARRATION carries backticked identifiers as a matter of course, so this marker alone cannot
 # distinguish a review from a reasoning trace -- see `is_narration_shell`, which is the guard
@@ -358,6 +375,20 @@ _WEAK_MARKERS = (
     re.compile(r"^\s{0,3}(?:\d+\.|[-*])\s+\S.*\n(?:.*\n){0,}?\s{0,3}(?:\d+\.|[-*])\s+\S", re.M),
     re.compile(r"^\s{0,3}#{1,6}\s+\S.*\n(?:.*\n)*?\s{0,3}\S", re.M),   # a heading WITH a body
 )
+# POSITIVE CLAIMS A COMPLETE ANSWER MAKES WITHOUT A file:line (2026-12-19). A recorded answer
+# with three item verdicts, quoted evidence and the token was refused NARRATION_ONLY because it
+# opened with one narration sentence and cited "paper.pdf, Results section"; another, a complete
+# coding table, had no list or heading at all. Each is a claim about the material, as file:line
+# is, so each outranks a narration opener and counts as structure.
+_CITED_SECTION = re.compile(
+    r"\b[\w./\\-]+\.[A-Za-z][A-Za-z0-9]{0,4},\s+(?:(?:[\w-]+\s+){0,3}(?:sections?|appendix)\b|"
+    r"\u00a7\s*\d|(?:section|sec\.|table|figure|fig\.|appendix|para(?:graph)?\.?|page|pp?\.)"
+    r"\s*[\dA-Za-z])", re.I)
+_QUOTED_EVIDENCE = re.compile(r"^\s{0,3}>\s?\S.{24,}$", re.M)
+_TABLE = re.compile(r"^\s*\|?[^|\n]+(?:\|[^|\n]+)+\|?\s*\n"
+                    r"\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$", re.M)
+_POSITIVE_CLAIMS = (_CITED_SECTION, _QUOTED_EVIDENCE, _TABLE)
+_WEAK_MARKERS = _WEAK_MARKERS + _POSITIVE_CLAIMS
 _REVIEW_MARKERS = _STRONG_MARKERS + _WEAK_MARKERS
 
 # Phrasings a reviewer uses to report an all-clear. A genuine "findings: 0" answer is plain
@@ -419,6 +450,8 @@ def is_narration_shell(text):
     if not _NARRATION.match(stripped):
         return False
     if _FILE_LINE.search(stripped):
+        return False
+    if any(rx.search(stripped) for rx in _POSITIVE_CLAIMS):
         return False
     return not _ALL_CLEAR.search(stripped)
 
@@ -627,6 +660,10 @@ def find_plan_file(text, started_at, plans_dir=None, nonce=None):
                 mt = os.path.getmtime(p)
             except OSError:
                 continue
+            # The same containment as a named path: a link in the plans folder that resolves
+            # elsewhere is not a plan this seat wrote there (review round 2).
+            if os.path.dirname(os.path.realpath(p)) != plans_real:
+                continue
             if mt >= started_at and _carries_nonce(p):
                 fresh.append((mt, p))
     except OSError:
@@ -662,9 +699,22 @@ ECHO_MAX_RATIO = 0.6          # above this, the answer is mostly the brief hande
 _PREFIX = 200
 
 
+def plain_text(s):
+    """`s` in NFC with its invisible format characters dropped.
+
+    A byte-order mark sits at the start of line 1 of a file saved as UTF-8 with BOM, and
+    `str.strip()` keeps it, so a planted line 1 carried an invisible U+FEFF that no seat's
+    verbatim quote reproduces -- a correct quote of an HTML-comment header line was refused
+    CHALLENGE_MISSED. The same holds for a zero-width space, word joiner or soft hyphen inside
+    a line, and for an accent stored decomposed in the file and written composed in the answer.
+    Used on BOTH sides, so nothing a fabricator could not produce is accepted."""
+    s = unicodedata.normalize("NFC", s or "")
+    return "".join(ch for ch in s if unicodedata.category(ch) != "Cf")
+
+
 def _norm_quote(s):
     """Collapse whitespace so a re-wrapped or `> `-quoted line still matches."""
-    s = re.sub(r"^\s*[>#*\-\d.)\]]+\s*", "", s or "")
+    s = re.sub(r"^\s*[>#*\-\d.)\]]+\s*", "", plain_text(s))
     return re.sub(r"\s+", " ", s).strip().lower()
 
 
@@ -697,10 +747,27 @@ def challenge_result(text, challenge):
     if not challenge:
         return None
     hay = _norm_quote(text)
-    hits = [c for c in challenge if _norm_quote(c.get("text", "")) and
-            _norm_quote(c["text"])[:_PREFIX] in hay]
+    # ONE SPAN OF THE ANSWER COUNTS FOR ONE PLANTED LINE. A plain substring test let one quoted
+    # line satisfy two entries with the same text (two files, two line numbers) and a line
+    # nested inside another planted line (review round 4). Each entry takes its own occurrence,
+    # not overlapping one already taken; the longest keys are placed first.
+    keys = [_norm_quote(c.get("text", ""))[:_PREFIX] for c in challenge]
+    taken, hit_idx = [], set()
+    for i in sorted(range(len(challenge)), key=lambda j: -len(keys[j])):
+        k = keys[i]
+        if not k:
+            continue
+        at = hay.find(k)
+        while at != -1:
+            end = at + len(k)
+            if all(end <= a or at >= b for a, b in taken):
+                taken.append((at, end))
+                hit_idx.add(i)
+                break
+            at = hay.find(k, at + 1)
+    hits = [c for i, c in enumerate(challenge) if i in hit_idx]
     return {"asked": len(challenge), "matched": len(hits),
-            "missed": [c for c in challenge if c not in hits],
+            "missed": [c for i, c in enumerate(challenge) if i not in hit_idx],
             # Coverage by FILE: two quotes of a.py must not stand for a review of a.py and b.py.
             "files": len(set(c.get("file") for c in challenge)),
             "files_matched": len(set(c.get("file") for c in hits))}
@@ -804,6 +871,38 @@ def strip_brief_echo(stderr, *briefs):
     return "\n".join(ln for ln in stderr.splitlines() if ln.strip() not in ours)
 
 
+# `codex exec` writes each command it runs to stderr as a block: a line `exec`, the command
+# (` in <dir>` at its end), an optional ` succeeded in Nms:` / ` exited N in Nms:` line, then
+# the command's OUTPUT -- the repo's own text. A block ends at the next line codex writes for
+# itself. Measured shapes: tests/test_refusal_evidence_20260924.py and the codex fixtures here.
+_TOOL_BLOCK_START = re.compile(r"^(?:\[[^\]]*\]\s*)?exec\s*$")
+_TOOL_BLOCK_END = re.compile(
+    r"^(?:\[[^\]]*\]\s*)?(?:exec|codex|thinking|user|tokens used|ERROR:.*|-{4,})\s*$")
+
+
+def strip_tool_echo(stderr):
+    """Stderr without the output of commands the CLI ran and echoed.
+
+    A REFUSAL IS THE CLI'S OWN LINE, NEVER A LINE OF A FILE IT READ. A recorded codex seat was
+    filed QUOTA because the diff it had read with `git diff`, echoed into stderr, quoted the
+    `out of usage` pattern, while the line that ended the run said the model was at capacity.
+    `strip_brief_echo` covers text WE sent; this covers text the seat's own tools printed: the
+    repo, a diff, any file. Only the block's body goes; codex's own lines (ERROR:, the header,
+    `tokens used`) are kept."""
+    if not stderr:
+        return stderr or ""
+    out, inside = [], False
+    for ln in stderr.splitlines():
+        if inside and _TOOL_BLOCK_END.match(ln) and not _TOOL_BLOCK_START.match(ln):
+            inside = False
+        if _TOOL_BLOCK_START.match(ln):
+            inside = True
+            continue
+        if not inside:
+            out.append(ln)
+    return "\n".join(out)
+
+
 def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
              started_at=None, min_chars=MIN_REVIEW_CHARS, plans_dir=None, prompt=None,
              source_text=None, challenge=None, suspended=False):
@@ -825,6 +924,7 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
     text, meta = extract_payload(seat, stdout, stderr)
     # Refusal patterns are read only from what the CLI itself wrote (see strip_brief_echo).
     err_own = strip_brief_echo(stderr, source_text, prompt)
+    err_own = strip_tool_echo(err_own)
     if prompt:
         text = strip_prompt_echo(text, prompt)
 
@@ -996,25 +1096,6 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
                       "failure: a round must run in the FOREGROUND on Windows. Re-run "
                       "with --resume to keep the seats that did answer." % returncode)
 
-    if returncode != 0:
-        # A nonzero exit means the PROCESS failed. Anything on stdout is then suspect -- a
-        # crash dump quoting the failing command line looks like prose and can carry whatever
-        # was in the argv. Only a substantively long answer overrides the exit code.
-        # (Sonnet 5, 2026-08-22, wrong-OK #3.)
-        if out["chars"] < max(min_chars * 4, 480):
-            return finish(CRASHED, "exit %s with %d chars -- too short to override a failed "
-                                   "process; stderr: %s"
-                          % (returncode, out["chars"], (stderr or "").strip()[:200]))
-        # LENGTH ALONE NEVER OVERRIDES A FAILED PROCESS. A long crash dump or an echoed brief
-        # carries the nonce; only every planted quote, which needs the files opened, does.
-        if ch is None or ch["asked"] < 1 or ch["matched"] < ch["asked"]:
-            return finish(CRASHED, "exit %s: a failed process's output counts as a review only "
-                                   "when it reproduces every planted quote (%s); stderr: %s"
-                          % (returncode, "no challenge was planted" if not ch else
-                             "%d of %d" % (ch["matched"], ch["asked"]),
-                             (stderr or "").strip()[:200]))
-        out["exit_warning"] = "the seat's process exited %s after writing this answer" % returncode
-
     # THE PLAN-FILE RECOVERY, before the length gate: a 955-byte stdout is not EMPTY when the
     # real 20 KB report is on disk. Only for seats whose CLI is known to do this.
     if seat.get("plan_file_trap") or (seat.get("cli") == "claude"):
@@ -1111,6 +1192,36 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
                     return proven_pf
                 if hit_pf:
                     return finish(hit_pf[0], hit_pf[1] + " [in the recovered plan file]")
+
+    # AFTER THE PLAN-FILE RECOVERY, so a failed process is judged on its whole answer: a short
+    # stdout summary used to decide this before the complete review on disk was read
+    # (review rounds 3 and 4).
+    if returncode != 0:
+        # A nonzero exit means the PROCESS failed. Anything on stdout is then suspect -- a
+        # crash dump quoting the failing command line looks like prose and can carry whatever
+        # was in the argv. Only a substantively long answer overrides the exit code.
+        # (Sonnet 5, 2026-08-22, wrong-OK #3.)
+        if out["chars"] < max(min_chars * 4, 480):
+            return finish(CRASHED, "exit %s with %d chars -- too short to override a failed "
+                                   "process; stderr: %s"
+                          % (returncode, out["chars"], (stderr or "").strip()[:200]))
+        # LENGTH ALONE NEVER OVERRIDES A FAILED PROCESS. A long crash dump or an echoed brief
+        # carries the nonce; only every planted quote, which needs the files opened, does.
+        if ch is None or ch["asked"] < 1:
+            # NO CHALLENGE, SO NOTHING CAN SHOW THIS IS A REVIEW -- and nothing shows it is a
+            # crash either. Its own verdict, so the reader knows an answer is there to read.
+            return finish(UNVERIFIED_EXIT,
+                          "unverified exit %s: the process failed after writing %d chars, and no "
+                          "challenge was planted, so nothing shows they are a review rather than "
+                          "a failed run's output. Read it in the REFUSAL record; pass --repo with "
+                          "a brief that names the files to get a checkable answer; stderr: %s"
+                          % (returncode, out["chars"], (stderr or "").strip()[:200]))
+        if ch["matched"] < ch["asked"]:
+            return finish(CRASHED, "exit %s: a failed process's output counts as a review only "
+                                   "when it reproduces every planted quote (%d of %d); stderr: %s"
+                          % (returncode, ch["matched"], ch["asked"],
+                             (stderr or "").strip()[:200]))
+        out["exit_warning"] = "the seat's process exited %s after writing this answer" % returncode
 
     # Warnings-only output. Strip the known noise; if nothing survives, no review happened.
     if _strip_noise(text) == "":

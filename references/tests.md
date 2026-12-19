@@ -69,6 +69,10 @@ suite on disk is listed here (a test checks that the list is complete):
   undeclared OPINION, the policy line on the debate report
 - `test_brief_echo_20261218.py` - a refusal word the seat's CLI echoes back from the brief is not a
   refusal, while the CLI's own refusal line still is
+- `test_challenge_engine_20261219.py` - the quote challenge and answer gate of 1.2: no secret-shaped,
+  licence, shared or duplicate-file lines; one span per planted line; invisible characters; a
+  retry's fresh token and lines; `UNVERIFIED_EXIT`; coverage, `rc`, kept brief and `read_check` in
+  ROUND.json; the readability preflight; complete non-list answers; echoed command output in stderr
 - `test_job_kill_20261218.py` - on Windows a timed-out seat's whole tree is stopped through a job
   object, and a child that cannot be resumed is reported, never left hanging
 - `test_round_20260822.py`, `test_round2_20260822.py`, `test_round3_20260822.py` - round
@@ -99,5 +103,5 @@ suite on disk is listed here (a test checks that the list is complete):
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 273 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 303 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

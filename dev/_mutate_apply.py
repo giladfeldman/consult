@@ -291,7 +291,10 @@ MUTATIONS = {
     "H1": [('        if ch is None or ch["asked"] < 1 or ch["matched"] < ch["asked"]:\n            return None',
             '        if ch is None or ch["matched"] < max(1, (ch["asked"] + 1) // 2):\n            return None')],
     # H2  a failed process with a long answer is a review on length and nonce alone
-    "H2": [('        if ch is None or ch["asked"] < 1 or ch["matched"] < ch["asked"]:\n            return finish(CRASHED, "exit %s: a failed',
+    #     (re-targeted 1.2: the no-challenge half is now its own UNVERIFIED_EXIT branch)
+    "H2": [('        if ch is None or ch["asked"] < 1:\n            # NO CHALLENGE, SO',
+            '        if False:\n            # NO CHALLENGE, SO'),
+           ('        if ch["matched"] < ch["asked"]:\n            return finish(CRASHED, "exit %s: a failed',
             '        if False:\n            return finish(CRASHED, "exit %s: a failed')],
     # H3  a stream with no model text is graded on its raw JSON
     "H3": [('            meta["no_answer_text"] = True\n            return "", meta',
@@ -480,7 +483,7 @@ MUTATIONS = {
     "G15": [('    if nonce and nonce in (text or "") and not _meta.get("cli_error"):', '    if nonce and nonce in (text or ""):')],
     # ---- round 8 (tests/test_release_hardening_r8_20261210.py)
     # B1  the single-seat command plants no file challenge
-    "B1": [('            r = run_seat(cfg, key, safe_brief, nonce, repo=a.repo, challenge=challenge)', '            r = run_seat(cfg, key, safe_brief, nonce, repo=a.repo)')],
+    "B1": [('            r = run_seat(cfg, key, safe_brief, nonce, repo=a.repo, challenge=challenge,', '            r = run_seat(cfg, key, safe_brief, nonce, repo=a.repo,')],
     # B2  a named file left without a planted line goes unsaid
     "B2": [('            if _got and _miss:', '            if False:')],
     # B3  the proof does not say how many files the quotes covered
@@ -700,6 +703,91 @@ MUTATIONS = {
     "O1": [('            if _win_api()[0].TerminateJobObject(job, 1):', '            if False:')],
     # O2  a child that cannot be resumed is waited on instead of reported
     "O2": [('                return "", "consult: cannot start %s (%s)" % (argv[0], e), 127, False', '                pass')],
+    # ---- 1.2 challenge and answer-validation engine (tests/test_challenge_engine_20261219.py)
+    # validate_output.py
+    # CB1  a byte-order mark / zero-width character stays in the compared text
+    "CB1": [('    s = unicodedata.normalize("NFC", s or "")\n'
+             '    return "".join(ch for ch in s if unicodedata.category(ch) != "Cf")',
+             '    return s or ""')],
+    # CB2  one span of the answer satisfies several planted lines again
+    "CB2": [('            if all(end <= a or at >= b for a, b in taken):', '            if True:')],
+    # CB3  a long answer after a failed exit with no challenge is filed CRASHED again
+    "CB3": [('            return finish(UNVERIFIED_EXIT,', '            return finish(CRASHED,')],
+    # CB4  a failed exit is decided on stdout before the plan file is read
+    "CB4": [('    # THE PLAN-FILE RECOVERY, before the length gate',
+             '    if returncode != 0 and out["chars"] < 480:\n'
+             '        return finish(CRASHED, "CB4")\n'
+             '    # THE PLAN-FILE RECOVERY, before the length gate')],
+    # CB5  a link in the plans folder that resolves elsewhere is adopted
+    "CB5": [('            if os.path.dirname(os.path.realpath(p)) != plans_real:\n                continue',
+             '            if False:\n                continue')],
+    # CB6  json-stream takes the longest of the last three, not the last full answer
+    "CB6": [('            if full:\n                return full[-1], meta',
+             '            if False:\n                return full[-1], meta')],
+    # CB7  a cited section, quoted evidence or a table no longer outranks a narration opener
+    "CB7": [('    if any(rx.search(stripped) for rx in _POSITIVE_CLAIMS):\n        return False',
+             '    if False:\n        return False')],
+    # CB8  a cited section, quoted evidence or a table is not structure
+    "CB8": [('_WEAK_MARKERS = _WEAK_MARKERS + _POSITIVE_CLAIMS', '_WEAK_MARKERS = _WEAK_MARKERS')],
+    # CB9  stderr echoed from the seat's own commands is read for refusals again
+    "CB9": [('    err_own = strip_tool_echo(err_own)\n', '')],
+    # CB10 codex "model is at capacity" is not named
+    "CB10": [('    (CRASHED, r"model is at capacity", "codex exec, model overloaded"),\n', '')],
+    # CB11 file:line knows only the old extension list, case-sensitively
+    "CB11": [('(?i:py|ts|tsx|js|jsx|json|md|sh|ps1|r|rb|go|rs|java|txt|toml|"\n'
+              '                        r"ya?ml|cfg|ini|tex|qmd|rmd|csv|sql|c|cc|cpp|h|hpp|cs|kt|swift|php):',
+              '(?:py|ts|tsx|js|jsx|json|md|sh|ps1|R|rb|go|rs|java):')],
+    # challenge_analysis.py
+    # CB12 the quote analysis keeps invisible characters the gate drops
+    "CB12": [('    s = "".join(ch for ch in unicodedata.normalize("NFC", s or "")\n'
+              '                if unicodedata.category(ch) != "Cf")',
+              '    s = s or ""')],
+    # consult.py
+    # CB13 a file named for keys, tokens, passwords or credentials is sampled
+    "CB13": [('        if any(w in _SECRET_WORDS for w in _name_words(comp)):\n            return "secret"',
+              '        if False:\n            return "secret"')],
+    # CB14 a licence file is sampled
+    "CB14": [('    if base.split(".")[0] in _LICENCE_STEMS or base.startswith(("license", "licence")):\n'
+              '        return "licence"',
+              '    if False:\n        return "licence"')],
+    # CB15 a licence boilerplate line is sampled
+    "CB15": [('\n                 and not _BOILERPLATE.search(t_)]', ']')],
+    # CB16 a line two files share is sampled
+    "CB16": [('where.get(V._norm_quote(t_), 0) < 2', 'True')],
+    # CB17 two files with identical content both stay in the pool
+    "CB17": [('        if digest in by_digest:\n            continue', '        if False:\n            continue')],
+    # CB18 the Verification section no longer says whose step it is
+    "CB18": [('"## Verification\\n\\n" + CHALLENGE_PREAMBLE +', '"## Verification\\n\\n" +')],
+    # CB19 the planted brief does not name the engine version
+    "CB19": [('            "\\nEngine: consult %s\\n\\n" % __version__ +', '')],
+    # CB20 a retry's token is the first attempt's
+    "CB20": [('    nonce = seat_nonce(round_key, name if attempt == 1 else "attempt:%d:%s" % (attempt, name))',
+              '    nonce = seat_nonce(round_key, name)')],
+    # CB21 a transient retry keeps the lines the first attempt was shown
+    "CB21": [('        fresh = (redraw(attempt + 1, challenge) if redraw else None) or challenge',
+              '        fresh = challenge')],
+    # CB22 the seat-role retry reuses the declined attempt's token
+    "CB22": [('        nonce = seat_nonce(round_key, "role:%d:%s" % (attempt, name))\n', '')],
+    # CB23 every seat is labelled full challenge coverage
+    "CB23": [('    return "none" if n == 0 else "insufficient" if n == 1 else "full"', '    return "full"')],
+    # CB24 ROUND.json drops each seat's exit code
+    "CB24": [('("seat", "provider", "display", "verdict", "reason", "rc", "seconds",',
+              '("seat", "provider", "display", "verdict", "reason", "seconds",')],
+    # CB25 ROUND.json names the scratch brief that is deleted at exit
+    "CB25": [('        "brief": kept_brief,\n        "brief_source"', '        "brief": brief_path,\n        "brief_source"')],
+    # CB26 an unreadable named path no longer stops the round
+    "CB26": [('    _blocked = {n: r["unreadable"] for n, r in read_check.items() if r["unreadable"]}',
+              '    _blocked = {}')],
+    # CB27 a --restricted argv is trusted to read anywhere when its config says so
+    "CB27": [('    if reads == "anywhere" and not restricted:', '    if reads == "anywhere":')],
+    # CB28 a seat given the brief by path is not checked for reading it
+    "CB28": [('            if seat.get("prompt_mode") != "stdin" and not seat_gets_add_dirs(seat):',
+              '            if False:')],
+    # CB29 a seat declared workspace-only is credited with the folders it is handed
+    "CB29": [('    return bool(seat.get("restricted_add_dirs")) and seat.get("reads") != "workspace"',
+              '    return bool(seat.get("restricted_add_dirs"))')],
+    # CB30 the lines a retry replaced are not recorded as used
+    "CB30": [('                used.setdefault(seat_name, []).extend(', '                (lambda *a: None)(')],
 }
 
 

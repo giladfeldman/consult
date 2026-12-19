@@ -69,7 +69,8 @@ def _stub_round(monkeypatch, seen):
         "seat": n, "provider": cfg_["seats"][n]["provider"], "display": n, "verdict": V.OK,
         "ok": True, "seconds": 0.1, "reason": "stub"})
 
-    def fake_seat(cfg_, name, brief, nonce, repo=None, challenge=None, extra_read_dirs=None):
+    def fake_seat(cfg_, name, brief, nonce, repo=None, challenge=None, extra_read_dirs=None,
+             **_kw):
         seen.append({"name": name, "nonce": nonce, "challenge": challenge})
         return {"seat": name, "provider": cfg_["seats"][name]["provider"], "display": name,
                 "verdict": V.CRASHED, "reason": "stub", "text": "", "chars": 0,

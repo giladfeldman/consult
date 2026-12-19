@@ -20,6 +20,7 @@ forgiven, EXCEPT where the quoted line was also visible in the brief or a file t
 import io
 import os
 import re
+import unicodedata
 
 _MIN_SPAN = 25         # shorter spans are identifiers and paths, not quotes
 _COVER = 0.6           # a span must cover this share of the line it is said to quote
@@ -28,7 +29,11 @@ _MAX_READ = 2_000_000
 
 
 def _norm(s):
-    s = re.sub(r"^\s*[>#*\-\d.)\]]+\s*", "", s or "")
+    # NFC, invisible format characters (a byte-order mark, zero-width spaces) dropped: the
+    # same normal form as validate_output._norm_quote, or the two disagree about one quote.
+    s = "".join(ch for ch in unicodedata.normalize("NFC", s or "")
+                if unicodedata.category(ch) != "Cf")
+    s = re.sub(r"^\s*[>#*\-\d.)\]]+\s*", "", s)
     return re.sub(r"\s+", " ", s).strip().lower()
 
 
@@ -47,7 +52,7 @@ def _spans(text):
 
 def _read_lines(path):
     try:
-        with io.open(path, encoding="utf-8", errors="replace") as fh:
+        with io.open(path, encoding="utf-8-sig", errors="replace") as fh:
             return fh.read(_MAX_READ).splitlines()
     except OSError:
         return None

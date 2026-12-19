@@ -25,6 +25,32 @@
 - `dev/live_kill_check.ps1`: a live, headless check on Windows that a seat that runs past its time
   limit is stopped together with every process it started.
 - Install matrix updated for this release (`tests/matrix/results.md`).
+- **Challenge and answer validation** (`tests/test_challenge_engine_20261219.py`, mutations CB1-CB30):
+  - The quote challenge never plants a file named for keys, tokens, passwords, secrets or
+    credentials, an `.env`-style file, a licence file, a licence boilerplate line, a line two files
+    share, or a second file with the same content. The Verification section says it is the
+    requester's own step and that its lines come from the files the brief names (a seat had refused
+    the challenge as a prompt injection), and it names the engine version.
+  - Each planted line is matched against its own span of the answer: one quote no longer satisfies
+    two entries with the same text, or a line nested inside another.
+  - A byte-order mark, zero-width character or soft hyphen in a planted line no longer refuses a
+    verbatim quote (line 1 of a file saved with a BOM was unquotable).
+  - A transient retry gets a fresh token derived from the round key and fresh lines; the lines it
+    replaces are recorded so a resume never draws them again. The seat-role retry gets a new token.
+  - New verdict `UNVERIFIED_EXIT`: a long answer after a nonzero exit with no challenge planted is no
+    longer filed `CRASHED`. A failed exit is judged after the plan file is read, not on stdout alone.
+  - A plan file linked into the plans folder from elsewhere is not adopted.
+  - `ROUND.json`: each seat's `rc` and `challenge_coverage` (`none`, `insufficient`, `full`);
+    `read_check` per seat; `brief` names `ROUND-BRIEF.md` in the round folder (it named a scratch copy
+    deleted at exit), `brief_source` the original.
+  - Readability preflight from each seat's argv and config: a `--restricted` argv, a seat that is not
+    given the folders, a scratch working folder, or a seat handed the brief by path that cannot read it
+    now stops the round before any seat is contacted, naming the paths.
+  - The gate: a complete answer that cites `file, section`, quotes evidence with `> ` or is a markdown
+    table is no longer `NARRATION_ONLY`; `file:line` is recognised for more extensions, in any case.
+  - Refusals are read only from the tool's own stderr lines: the output of commands Codex ran and
+    echoed is ignored. Codex `model is at capacity` is `CRASHED` (transient). json-stream takes the
+    last full answer, not the longest of the last three events.
 
 ## 1.1.0 - 2026-12-18
 

@@ -83,6 +83,11 @@ reject, and it is invisible.
 ## 5. Report
 
 The round folder holds `NN-<seat>.md` per answering seat, `NN-<seat>.REFUSAL.txt` for each seat that
-produced no review (verbatim), and `ROUND.json`. Report what each seat found, including nothing, and
+produced no review (verbatim), `ROUND-BRIEF.md` (the brief exactly as the seats got it, without the
+token and the lines to quote; `ROUND.json`'s `brief` names it) and `ROUND.json`. Each seat row
+records its exit code (`rc`) and `challenge_coverage`; `read_check` records what each seat could read.
+Before any seat is contacted, consult checks that every path the brief names (and the planted brief
+itself, for a seat given it by path) lies inside what each seat's argv and config let it read; a
+seat that cannot read one stops the round with the paths named. Report what each seat found, including nothing, and
 every seat that could not run. Keep the folder: the next reader needs what was asked as well as what
 came back. Failures and their repairs: [refusals.md](refusals.md).
