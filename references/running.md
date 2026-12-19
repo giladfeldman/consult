@@ -1,5 +1,15 @@
 # Running a round
 
+## Contents
+<!-- md-toc: generated from this file's headings; edit the headings, not this list -->
+- 1. Write the brief to a file
+- 2. Freeze the tree
+- 3. Run it, in the foreground
+- Other commands
+- Interruptions
+- 4. Read every answer in full
+- 5. Report
+
 ## 1. Write the brief to a file
 
 The brief is most of the yield: [brief-craft.md](brief-craft.md). Put it in a file, never on a
