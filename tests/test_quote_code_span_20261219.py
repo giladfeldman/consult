@@ -1,6 +1,6 @@
 """A quote wrapped in a Markdown code span is still the quoted text (found 2026-12-19).
 
-The seeded-defect measurement for 1.2 showed Sonnet writing `> \`self.stock[name] = ...\``: a
+The seeded-defect measurement for 1.2 showed Sonnet writing a blockquote whose whole line is a code span: a
 real line, verbatim, inside a code span. The labeller compared the backticks too, struck the
 quote and labelled the finding OPINION. The mechanism: Markdown decoration around a quote was
 treated as part of the quote. One probe per member of that class:
