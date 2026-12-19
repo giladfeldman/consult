@@ -278,7 +278,13 @@ def probe_next(cfg, runner=None, consented=None):
         consult._ACTIVE["cfg"] = cfg
     may_contact = consented or consult.consented
     allowed = []
+    import consult as _C
     for n, s_ in seats:
+        # A seat a `forbidden` rule names is never contacted, here as in a round or `probe`.
+        why = _C.forbidden_seat_reason(cfg, n)
+        if why:
+            probs.append("UNCHECKED %s: not probed -- a forbidden rule in the config names this route (%s)" % (n, why))
+            continue
         if not may_contact(cfg, n):
             probs.append("UNCHECKED %s: not probed -- no consent recorded for this seat "
                          "(approve it first: consult.py probe --seats %s --allow-seat %s)" % (n, n, n))

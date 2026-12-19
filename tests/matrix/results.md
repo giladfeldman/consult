@@ -34,8 +34,10 @@ On Windows 11 (the development machine, Windows PowerShell 5.1), the full test s
 Windows PowerShell 5.1.26100, Python 3.14). Small stub programs, no model call: each cell starts one
 stub through consult's own launcher (`launch_seat`) and checks the exit code, the arguments as
 received, UTF-8 stdin, and that a stderr line with exit 0 is kept as stderr. The `.exe` is a virtual
-environment's `python.exe`; "space+accents" is a stub folder named `dir with späce é`. Exit 0: no cell
-failed outside the known limits, each of which is logged as a defect (its id is in the cell).
+environment's `python.exe`; "space+accents" is a stub folder named `dir with späce é`. Re-run after
+the shim fixes: stdin reaches every launcher byte-exact (it is inherited, no longer piped), and an
+argument a shim cannot pass intact is refused before anything starts (REFUSED cells). Exit 0: 32
+PASS, 10 REFUSED (by design), 0 FAIL.
 
 | Shell | Launcher | Stub folder | Case | Result | Detail |
 |---|---|---|---|---|---|
@@ -48,18 +50,18 @@ failed outside the known limits, each of which is logged as a defect (its id is 
 | none (direct) | .exe | plain | stdin (UTF-8) + stderr with exit 0 | PASS |  |
 | WinPS 5.1 | .cmd | plain | arg: spaces | PASS |  |
 | WinPS 5.1 | .cmd | plain | arg: accents | PASS |  |
-| WinPS 5.1 | .cmd | plain | arg: percent | KNOWN-LIMIT d-e4802b | args ['100% done <this machine's PATH>'] != ['100% done %PATH%'] |
-| WinPS 5.1 | .cmd | plain | arg: ampersand | KNOWN-LIMIT d-e4802b | exit 1; args ['a'] != ['a&b'] |
-| WinPS 5.1 | .cmd | plain | arg: caret | KNOWN-LIMIT d-e4802b | args ['xy'] != ['x^y'] |
-| WinPS 5.1 | .cmd | plain | arg: quote | KNOWN-LIMIT d-e4802b | args ['say hi'] != ['say "hi"'] |
-| WinPS 5.1 | .cmd | plain | stdin (UTF-8) + stderr with exit 0 | KNOWN-LIMIT d-9cbe3e | stdin 'brief line 1\r\ncafé ü 张 line 2\r\n\r\n' != 'brief line 1\ncafé ü 张 line 2\n' |
+| WinPS 5.1 | .cmd | plain | arg: percent | REFUSED (by design) | not started: consult: not started: argument 1 contains '%', which a .cmd shim cannot pass intact |
+| WinPS 5.1 | .cmd | plain | arg: ampersand | REFUSED (by design) | not started: consult: not started: argument 1 contains '&', which a .cmd shim cannot pass intact |
+| WinPS 5.1 | .cmd | plain | arg: caret | REFUSED (by design) | not started: consult: not started: argument 1 contains '^', which a .cmd shim cannot pass intact |
+| WinPS 5.1 | .cmd | plain | arg: quote | REFUSED (by design) | not started: consult: not started: argument 1 contains '"', which a .cmd shim cannot pass intact |
+| WinPS 5.1 | .cmd | plain | stdin (UTF-8) + stderr with exit 0 | PASS |  |
 | WinPS 5.1 | .ps1 | plain | arg: spaces | PASS |  |
 | WinPS 5.1 | .ps1 | plain | arg: accents | PASS |  |
 | WinPS 5.1 | .ps1 | plain | arg: percent | PASS |  |
 | WinPS 5.1 | .ps1 | plain | arg: ampersand | PASS |  |
 | WinPS 5.1 | .ps1 | plain | arg: caret | PASS |  |
-| WinPS 5.1 | .ps1 | plain | arg: quote | KNOWN-LIMIT d-7a4f60 | args ['say hi'] != ['say "hi"'] |
-| WinPS 5.1 | .ps1 | plain | stdin (UTF-8) + stderr with exit 0 | KNOWN-LIMIT d-9cbe3e | stdin 'brief line 1\r\ncafé ü 张 line 2\r\n\r\n' != 'brief line 1\ncafé ü 张 line 2\n' |
+| WinPS 5.1 | .ps1 | plain | arg: quote | REFUSED (by design) | not started: consult: not started: argument 1 contains '"', which a .ps1 shim cannot pass intact |
+| WinPS 5.1 | .ps1 | plain | stdin (UTF-8) + stderr with exit 0 | PASS |  |
 | none (direct) | .exe | space+accents | arg: spaces | PASS |  |
 | none (direct) | .exe | space+accents | arg: accents | PASS |  |
 | none (direct) | .exe | space+accents | arg: percent | PASS |  |
@@ -69,16 +71,16 @@ failed outside the known limits, each of which is logged as a defect (its id is 
 | none (direct) | .exe | space+accents | stdin (UTF-8) + stderr with exit 0 | PASS |  |
 | WinPS 5.1 | .cmd | space+accents | arg: spaces | PASS |  |
 | WinPS 5.1 | .cmd | space+accents | arg: accents | PASS |  |
-| WinPS 5.1 | .cmd | space+accents | arg: percent | KNOWN-LIMIT d-e4802b | args ['100% done <this machine's PATH>'] != ['100% done %PATH%'] |
-| WinPS 5.1 | .cmd | space+accents | arg: ampersand | KNOWN-LIMIT d-e4802b | exit 1; args ['a'] != ['a&b'] |
-| WinPS 5.1 | .cmd | space+accents | arg: caret | KNOWN-LIMIT d-e4802b | args ['xy'] != ['x^y'] |
-| WinPS 5.1 | .cmd | space+accents | arg: quote | KNOWN-LIMIT d-e4802b | args ['say hi'] != ['say "hi"'] |
-| WinPS 5.1 | .cmd | space+accents | stdin (UTF-8) + stderr with exit 0 | KNOWN-LIMIT d-9cbe3e | stdin 'brief line 1\r\ncafé ü 张 line 2\r\n\r\n' != 'brief line 1\ncafé ü 张 line 2\n' |
+| WinPS 5.1 | .cmd | space+accents | arg: percent | REFUSED (by design) | not started: consult: not started: argument 1 contains '%', which a .cmd shim cannot pass intact |
+| WinPS 5.1 | .cmd | space+accents | arg: ampersand | REFUSED (by design) | not started: consult: not started: argument 1 contains '&', which a .cmd shim cannot pass intact |
+| WinPS 5.1 | .cmd | space+accents | arg: caret | REFUSED (by design) | not started: consult: not started: argument 1 contains '^', which a .cmd shim cannot pass intact |
+| WinPS 5.1 | .cmd | space+accents | arg: quote | REFUSED (by design) | not started: consult: not started: argument 1 contains '"', which a .cmd shim cannot pass intact |
+| WinPS 5.1 | .cmd | space+accents | stdin (UTF-8) + stderr with exit 0 | PASS |  |
 | WinPS 5.1 | .ps1 | space+accents | arg: spaces | PASS |  |
 | WinPS 5.1 | .ps1 | space+accents | arg: accents | PASS |  |
 | WinPS 5.1 | .ps1 | space+accents | arg: percent | PASS |  |
 | WinPS 5.1 | .ps1 | space+accents | arg: ampersand | PASS |  |
 | WinPS 5.1 | .ps1 | space+accents | arg: caret | PASS |  |
-| WinPS 5.1 | .ps1 | space+accents | arg: quote | KNOWN-LIMIT d-7a4f60 | args ['say hi'] != ['say "hi"'] |
-| WinPS 5.1 | .ps1 | space+accents | stdin (UTF-8) + stderr with exit 0 | KNOWN-LIMIT d-9cbe3e | stdin 'brief line 1\r\ncafé ü 张 line 2\r\n\r\n' != 'brief line 1\ncafé ü 张 line 2\n' |
+| WinPS 5.1 | .ps1 | space+accents | arg: quote | REFUSED (by design) | not started: consult: not started: argument 1 contains '"', which a .ps1 shim cannot pass intact |
+| WinPS 5.1 | .ps1 | space+accents | stdin (UTF-8) + stderr with exit 0 | PASS |  |
 | PowerShell 7 | .cmd/.ps1 | both | all | NOT RUN | pwsh is not installed on this machine; consult always starts powershell.exe (5.1), so PowerShell 7 is only ever the user's terminal |

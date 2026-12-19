@@ -14,11 +14,9 @@ The stubs live in a fresh temporary folder (removed at the end): one in a plain 
 a folder whose name has a space and accents. The .exe is a virtual environment's python.exe
 (a real Windows executable) running the stub script.
 
-Known limits, recorded rather than hidden (KNOWN, each with the id of the logged defect): a
-.cmd shim passes its arguments through cmd.exe, which re-parses % ^ & and quotes (consult's own
-prompt is a pointer line free of those characters, but it embeds the brief's path); WinPS 5.1
-drops embedded double quotes on a .ps1 shim's call to its native program and changes stdin's
-line endings. The script exits 1 only on a FAIL outside those. PowerShell 7 is not a launcher
+Arguments a shim cannot pass intact (% ^ & and quotes through a .cmd, quotes through a .ps1)
+are refused by consult before anything starts; those cells pass only as a clean refusal. Stdin
+must arrive byte-exact through every launcher. The script exits 1 on any FAIL. PowerShell 7 is not a launcher
 consult uses: it always starts Windows PowerShell (powershell.exe); a PowerShell 7 cell runs
 the same generated script under pwsh only if pwsh is installed, and is reported "not run"
 otherwise.
@@ -50,12 +48,12 @@ ARGS = {
     "quote": 'say "hi"',
 }
 STDIN = "brief line 1\ncafé ü 张 line 2\n"
-# Known limits, each logged as a defect to fix (not a pass): (launcher, case) -> debt id.
-# cmd.exe re-parses % ^ & and quotes in a .cmd shim's %*; Windows PowerShell 5.1 drops embedded
-# double quotes when a .ps1 calls a native program, and its pipeline turns stdin's LF into CRLF
-# and appends a newline.
-KNOWN = {(".cmd", c): "d-e4802b" for c in ("percent", "ampersand", "caret", "quote")}
-KNOWN.update({(".ps1", "quote"): "d-7a4f60", (".cmd", "stdin"): "d-9cbe3e", (".ps1", "stdin"): "d-9cbe3e"})
+# Arguments a script shim cannot pass intact: consult refuses them before anything starts
+# (consult.shim_unsafe; d-e4802b, d-7a4f60). Such a cell passes only as a clean refusal: a
+# nonzero exit, a "cannot pass" message, and no stub output. cmd.exe re-parses % ^ & and quotes
+# in a .cmd shim's %*; Windows PowerShell 5.1 drops embedded double quotes when a .ps1 calls a
+# native program. Stdin is inherited, not piped, and must arrive byte-exact (d-9cbe3e).
+REFUSED = {(".cmd", c) for c in ("percent", "ampersand", "caret", "quote")} | {(".ps1", "quote")}
 
 
 def _make_stubs(root):
@@ -77,7 +75,9 @@ def _make_stubs(root):
         ps1 = os.path.join(d, "tool.ps1")
         with open(ps1, "w", encoding="utf-8-sig", newline="\r\n") as fh:
             fh.write("$py = '%s'\n" % sys.executable.replace("'", "''"))
-            fh.write("$input | & $py (Join-Path $PSScriptRoot 'stub.py') @args\n")
+            # The shape npm's .ps1 shims have: pipe only when there is pipeline input.
+            fh.write("if ($MyInvocation.ExpectingInput) { $input | & $py (Join-Path $PSScriptRoot 'stub.py') @args }"
+                     " else { & $py (Join-Path $PSScriptRoot 'stub.py') @args }\n")
             fh.write("exit $LASTEXITCODE\n")
         out[loc] = {".exe": (exe, [stub]), ".cmd": (cmd, []), ".ps1": (ps1, [])}
     return out
@@ -85,6 +85,10 @@ def _make_stubs(root):
 
 def _judge(kind, case, want_args, want_stdin, res):
     out, err, rc, timed_out = res
+    if (kind, case) in REFUSED:
+        if rc != 0 and "cannot pass" in (err or "") and not out.strip() and not timed_out:
+            return "REFUSED (by design)", "not started: " + (err or "").split(" (")[0][:90]
+        return "FAIL", "expected a refusal before start; got exit %s, output %r" % (rc, out[-80:])
     try:
         got = json.loads(out.strip().splitlines()[-1]) if out.strip() else None
     except ValueError:
@@ -103,14 +107,13 @@ def _judge(kind, case, want_args, want_stdin, res):
             if path and path in "".join(got["args"]):   # never print this machine's PATH
                 shown = shown.replace(path.replace("\\", "\\\\"), "<this machine's PATH>")
             problems.append("args %s != %r" % (shown, want_args))
-        if want_stdin is not None and got["stdin"].replace("\r\n", "\n") != want_stdin:
+        if want_stdin is not None and got["stdin"] != want_stdin:
             problems.append("stdin %r != %r" % (got["stdin"], want_stdin))
     if "stub-warning" not in (err or ""):
         problems.append("stderr line lost")
-    known = KNOWN.get((kind, case))
     if not problems:
-        return ("PASS" if not known else "PASS (known limit %s no longer reproduces)" % known), ""
-    return ("KNOWN-LIMIT %s" % known if known else "FAIL"), "; ".join(problems)
+        return "PASS", ""
+    return "FAIL", "; ".join(problems)
 
 
 def run_matrix():

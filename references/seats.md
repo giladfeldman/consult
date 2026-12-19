@@ -1,5 +1,15 @@
 # Seats: how each model is reached, what it can read, what breaks
 
+## Contents
+<!-- md-toc: generated from this file's headings; edit the headings, not this list -->
+- Why more than one provider
+- What each seat can read
+- Anthropic: the `claude` tool
+- OpenAI: the `codex` tool
+- Free models: the `opencode` tool
+- What consult will not drive
+- Probing
+
 `seats.json` is the machine-readable source of truth; this file explains it. Every command line
 in `seats.json` was run and checked on the date in its `measured_on` field. Change one only after
 re-probing it and updating that date. Your own settings go in a separate config file, never in

@@ -69,6 +69,11 @@ suite on disk is listed here (a test checks that the list is complete):
   undeclared OPINION, the policy line on the debate report
 - `test_quote_code_span_20261219.py` - a quote wrapped in a Markdown code span is checked as the
   code inside, in rounds and in debates; an invented line in backticks is still struck
+- `test_shim_args_stdin_20261219.py` - Windows script shims: stdin reaches a .cmd or .ps1 shim
+  byte for byte (inherited, not piped), and an argument a shim would alter (% & ^ | < > quotes or a
+  line break through .cmd, a quote through .ps1) is refused before anything starts
+- `test_drift_forbidden_20261219.py` - `model_drift --probe-next` never contacts a seat a
+  `forbidden` rule names
 - `test_model_drift_skip_20261219.py` - `model_drift --scan` honours the configured skip list (a
   file, a whole folder that is not even walked) and refuses a malformed list
 - `test_brief_echo_20261218.py` - a refusal word the seat's CLI echoes back from the brief is not a
@@ -121,5 +126,5 @@ suite on disk is listed here (a test checks that the list is complete):
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 333 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 338 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

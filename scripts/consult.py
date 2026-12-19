@@ -1615,15 +1615,11 @@ def _run_powershell_seat(argv, cwd, timeout, env, stdin_text=None):
         lines.append("$ok = $false")
         lines.append("$Error.Clear()")
         lines.append("try {")
-        if stdin_text is not None and stdin_text != "":
-            inf = os.path.join(work, "in.txt")
-            with io.open(inf, "w", encoding="utf-8") as fh:
-                fh.write(stdin_text)
-            lines.append("  [System.IO.File]::ReadAllText(" + _ps_quote(inf) +
-                         ", [System.Text.Encoding]::UTF8) | & $j.exe @a 1> " + _ps_quote(outf) +
-                         " 2> " + _ps_quote(errf))
-        else:
-            lines.append("  & $j.exe @a 1> " + _ps_quote(outf) + " 2> " + _ps_quote(errf))
+        # STDIN IS INHERITED, NEVER PIPED. A PowerShell pipeline into a native program re-encodes
+        # the text: LF became CRLF and a newline was appended (d-9cbe3e, measured 2026-12-19). The
+        # shim is called outside any pipeline, so it (and the program it starts) reads
+        # powershell.exe's own stdin handle, which _run_proc fills with the exact bytes.
+        lines.append("  & $j.exe @a 1> " + _ps_quote(outf) + " 2> " + _ps_quote(errf))
         # A script that reported an error without stopping still leaves $? true.
         # Cleared, not counted: $Error holds at most $MaximumErrorCount records.
         lines.append("  $ok = $? -and ($Error.Count -eq 0)")
@@ -1643,8 +1639,9 @@ def _run_powershell_seat(argv, cwd, timeout, env, stdin_text=None):
         with io.open(ps1, "w", encoding="utf-8-sig", newline="\r\n") as fh:
             fh.write(body)
         _o, _e, rc, timed_out = _run_proc(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1],
-            cwd, timeout, env)
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", ps1],
+            cwd, timeout, env, stdin_text="" if stdin_text is None else stdin_text)
         out = _read_ps_redirect(outf)
         err = _read_ps_redirect(errf) or _e
         return out, err, rc, timed_out
@@ -1663,11 +1660,38 @@ def _run_bash_seat(argv, cwd, timeout, env, stdin_text=None):
     return _run_proc(argv, cwd, timeout, env, stdin_text=stdin_text)
 
 
+# Characters a script shim cannot pass on intact (measured with dev/launcher_matrix.py,
+# 2026-12-19). cmd.exe re-parses a .cmd/.bat shim's %* (it expanded %PATH%, ran "a&b" as "a",
+# dropped ^ and quotes); Windows PowerShell 5.1 drops embedded double quotes when a .ps1 shim
+# calls its native program. No escaping is reliable across shims, so such an argument is
+# refused before anything starts, naming the character (d-e4802b, d-7a4f60).
+_SHIM_UNSAFE = {".cmd": '%&^|<>"', ".bat": '%&^|<>"', ".ps1": '"'}
+
+
+def shim_unsafe(argv):
+    """(index, character, extension) of the first argument a script shim would alter, else None."""
+    ext = os.path.splitext(argv[0] or "")[1].lower() if argv else ""
+    bad = _SHIM_UNSAFE.get(ext) if IS_WINDOWS else None
+    if not bad:
+        return None
+    for i, a in enumerate(argv[1:], 1):
+        for ch in str(a):
+            if ch in bad or ch in "\r\n" and ext != ".ps1":
+                return i, ch, ext
+    return None
+
+
 def launch_seat(argv, cwd, timeout, env, stdin_text=None):
     """THE way a seat's CLI is started, for every call site (the review, the PONG probe, the
     auth-status probe, model_drift's live probe). argv[0] is the binary as resolved by
     seat_binary; a .cmd/.ps1/.bat shim runs through PowerShell, anything else directly.
     Returns (out, err, rc, timed_out)."""
+    bad = shim_unsafe(argv)
+    if bad:
+        i, ch, ext = bad
+        return "", ("consult: not started: argument %d contains %r, which a %s shim cannot pass "
+                    "intact (%s would receive different text). Install the CLI as an .exe, or "
+                    "use a folder or value without that character." % (i, ch, ext, argv[0])), 126, False
     if needs_powershell(argv[0]):
         if stdin_text is None:
             return _run_powershell_seat(argv, cwd, timeout, env)

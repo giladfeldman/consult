@@ -697,6 +697,13 @@ MUTATIONS = {
     # a quote wrapped in a code span is the quoted text (2026-12-19): findings, debate
     "QC1": [('            cur_q.append(D.unwrap_code(m.group(1)))', '            cur_q.append(m.group(1))')],
     "QC2": [('    needle = norm(_LINE_PREFIX.sub("", unwrap_code(text)))', '    needle = norm(_LINE_PREFIX.sub("", text))')],
+    # shims: stdin inherited byte-exact, arguments a shim cannot pass refused (d-9cbe3e, d-e4802b, d-7a4f60)
+    "SA1": [('            cwd, timeout, env, stdin_text="" if stdin_text is None else stdin_text)', '            cwd, timeout, env)')],
+    "SA2": [('    bad = shim_unsafe(argv)\n    if bad:', '    bad = None\n    if bad:')],
+    "SA3": [(""".bat": '%&^|<>"', ".ps1": '"'}""", """.bat": '%&^|<>"'}""")],
+    "SA4": [('            if ch in bad or ch in "\\r\\n" and ext != ".ps1":', '            if ch in bad:')],
+    # model_drift --probe-next honours forbidden rules (d-71581f)
+    "DF1": [('        if why:\n            probs.append("UNCHECKED %s: not probed -- a forbidden', '        if False:\n            probs.append("UNCHECKED %s: not probed -- a forbidden')],
     # model_drift --scan skip list (d-55e7ad, 2026-12-19): ignored, folder match lost, malformed accepted
     "MS1": [('        found = scan_skills(root, skip)\n', '        found = scan_skills(root)\n')],
     "MS2": [('                or (relroot != "." and _skipped(relroot, skip)):', '                or False:')],

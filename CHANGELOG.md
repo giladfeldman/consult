@@ -95,6 +95,14 @@
   drops embedded double quotes when a `.ps1` shim calls its program; stdin through a shim arrives
   with CRLF line endings and one extra newline. PowerShell 7 was not run (not installed, and
   consult always starts Windows PowerShell).
+- Windows script shims (an npm `.cmd` or `.ps1` in place of an `.exe`): stdin now reaches the
+  shim byte for byte. It is inherited instead of piped through PowerShell, which had turned LF into
+  CRLF and added a newline. An argument a shim would silently alter is refused before anything
+  starts, naming the character: `% & ^ | < >`, a double quote or a line break through a `.cmd`
+  (cmd.exe re-parses them), a double quote through a `.ps1` (Windows PowerShell 5.1 drops it).
+  The launcher matrix (`dev/launcher_matrix.py`) now reads 32 PASS, 10 REFUSED, 0 FAIL.
+- `model_drift --probe-next` applies the config's `forbidden` rules before contacting a seat, like
+  every other command that contacts one.
 
 ## 1.1.0 - 2026-12-18
 
