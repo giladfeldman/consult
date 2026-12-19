@@ -34,7 +34,10 @@ claude --restricted --tools Read,Grep,Glob --disable-slash-commands --print \
 - `--permission-mode plan` is load-bearing. Without it file reads are blocked and `--print` returns
   an empty string with exit 0, which looks like "reviewed, found nothing".
 - `--tools Read,Grep,Glob` and `--restricted --disable-slash-commands` drop every other tool, and
-  skip user and project settings, hooks, memory and skill listings. Measured 2026-09-24: a trivial
+  skip user and project settings, hooks, memory and skill listings. Measured 2026-12-19 in a
+  throwaway folder: without `--restricted`, a project `.claude/settings.json` `env` reached the CLI
+  (its hook saw the values) and a call with `ANTHROPIC_BASE_URL` pointed at a closed port never
+  answered; with `--restricted`, the same folder answered in 6 s and no hook ran. Measured 2026-09-24: a trivial
   prompt cost about 83,000 input tokens and 110 s with the default setup, about 10,300 and 22 s
   with these flags. `--restricted` also confines reads to the working folder plus each `--add-dir`.
 - Models are the aliases `sonnet`, `opus`, `fable`, `haiku`; the tool resolves each to its newest

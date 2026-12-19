@@ -34,11 +34,14 @@ across different providers point at the launcher, not the providers.
 **If your shell tool caps a foreground command** (some agent harnesses stop at 10 minutes, and a
 round can take 12 to 16), do not background it: re-run the same command with `--resume`.
 `--resume` keeps every seat that already answered, reuses the round's tokens and quotes, and re-runs
-only the rest. A wall-clock cap then costs one seat, not the round. A run that ends near exactly
+only the rest. An answer whose file is missing or changed is dropped and its request (the seat it
+stood in for, if it was a substitute) is asked again. A substitute you now ask for by name answers
+its own request, and the request it stood in for is asked again. A wall-clock cap then costs one seat, not the round. A run that ends near exactly
 600 s is that cap, not a provider.
 
 **Do not keep a log you need inside `--out-dir`.** consult moves anything it did not write into
-`_archive-NN/` at the start of a round, which can move a log from under the process writing it. Write
+`_archive-NN/` at the start of a round (once every seat is approved and the round can start; a round
+that stops for consent or a read check archives nothing), which can move a log from under the process writing it. Write
 logs elsewhere.
 
 ## Other commands
@@ -52,7 +55,7 @@ logs elsewhere.
 | `config` | which config files are in force, and the merged result ([config.md](config.md)) |
 
 Shared flags: `--caller` (also `$CONSULT_CALLER`), `--allow-seat NAME` and `--yes` (record consent
-after you have seen the disclosure), `--substitute-auth` (use the fallback when a requested seat is
+after you have seen the disclosure; `--yes` approves every substitute the round turns out to need), `--substitute-auth` (use the fallback when a requested seat is
 not logged in), `--no-reframe`, `--no-brief-check`.
 
 Exit codes: 0 complete, 2 incomplete (fewer providers than asked), 3 precondition failed, 4 login
@@ -61,8 +64,11 @@ quota problem.
 
 ## Interruptions
 
-Each answer is written the moment it arrives. A closed lid, a power cut or Ctrl-C costs at most the
-seat still running; `--resume` picks up the rest. A seat that never got to answer (a crash, a time
+Each answer is written the moment it arrives, into the round's staging folder in the state folder,
+and moved into `--out-dir` when the run ends (however it ends), so a seat still working cannot read
+a finished peer's answer. A closed lid, a power cut or Ctrl-C costs at most the seat still running;
+`--resume` picks up the rest, including answers a killed run left staged. After Ctrl-C the round
+waits up to 10 s for a seat already writing its answer. A seat that never got to answer (a crash, a time
 limit, a sleeping machine) is retried once automatically. A quota wall or a bad answer is not.
 The pre-round probe is also retried once, since a 30-second network drop cost a whole provider
 (2026-08-25).

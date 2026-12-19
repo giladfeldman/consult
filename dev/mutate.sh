@@ -35,6 +35,7 @@
 #   bash mutate.sh --findings      # per-finding evidence labels in a round (C1..C29, EV1..EV13)
 #   bash mutate.sh --jobkill       # v1.1 Windows job-object tree kill (O1..O2)
 #   bash mutate.sh --echo          # v1.1 brief echoed to stderr is not a refusal (I1..I2)
+#   bash mutate.sh --roundstate    # 1.2 consent, resume, round state, settings guard (RS1..RS24)
 #   bash mutate.sh --all
 #   bash mutate.sh M3 E1
 set -uo pipefail
@@ -66,7 +67,8 @@ case "${1:-}" in
   --findings)   MUTANTS=(C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11 C12 C13 C14 C15 C16 C17 C18 C19 C20 C21 C22 C23 C24 C25 C26 C27 C28 C29 EV1 EV2 EV3 EV4 EV5 EV6 EV7 EV8 EV9 EV10 EV11 EV12 EV13) ;;
   --jobkill)    MUTANTS=(O1 O2) ;;
   --echo)       MUTANTS=(I1 I2) ;;
-  --all)    MUTANTS=(M1 M2 M3 M4 M5 M6 E1 E2 E3 E4 E5 R1 R2 R3 R4 R5 R6 S1 S2 S3 S4 T1 T2 T3 T4 U1 U2 U3 U4 U5 U6 U7 U8 V1 V2 V3 V4 W1 W2 W3 W4 W5 W6 X1 X2 X3 X4 Z1 Z2 Z3 Z4 Z5 Z6 Z7 N1 N2 N3 N4 A1 A2 A3 A4 A5 D1 D2 D3 D4 D5 D6 D7 D8 K1 K2 K3 K4 K5 F1 F2 F3 F4 F5 F6 H1 H2 H3 H4 H5 H6 H7 H8 H9 H10 H11 H12 H13 H14 H15 J1 J2 J3 J4 J5 J6 J7 J8 J9 J10 J11 J12 J13 J14 J15 J16 J17 J18 J19 P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 P11 P12 P13 P14 P15 P16 Q1 Q2 Q3 Q4 Q5 Q6 Q7 Q8 Q9 Q10 Q11 Q12 Q13 Q14 Q15 Q16 Q17 Q18 Q19 Q20 G1 G2 G3 G4 G5 G6 G7 G8 G9 G10 G11 G12 G13 G14 G15 B1 B2 B3 B4 B5 Y1 Y2 Y3 Y4 Y5 Y6 Y7 L1 L2 L3 L4 L5 L6 L7 L8 L9 L10 L11 L12 L13 L14 L15 L16 L17 L18 L19 L20 L21 L22 L23 L24 L25 L26 L27 L28 L29 L30 L31 L32 L33 L34 L35 L36 L37 L38 L39 L40 C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11 C12 C13 C14 C15 C16 C17 C18 C19 C20 C21 C22 C23 C24 C25 C26 C27 C28 C29 EV1 EV2 EV3 EV4 EV5 EV6 EV7 EV8 EV9 EV10 EV11 EV12 EV13 DV1 DV2 DV3 DV4 DV5 DV6 DV7 DV8 O1 O2 I1 I2) ;;
+  --roundstate) MUTANTS=(RS1 RS2 RS3 RS4 RS5 RS6 RS7 RS8 RS9 RS10 RS11 RS12 RS13 RS14 RS15 RS16 RS17 RS18 RS19 RS20 RS21 RS22 RS23 RS24) ;;
+  --all)    MUTANTS=(M1 M2 M3 M4 M5 M6 E1 E2 E3 E4 E5 R1 R2 R3 R4 R5 R6 S1 S2 S3 S4 T1 T2 T3 T4 U1 U2 U3 U4 U5 U6 U7 U8 V1 V2 V3 V4 W1 W2 W3 W4 W5 W6 X1 X2 X3 X4 Z1 Z2 Z3 Z4 Z5 Z6 Z7 N1 N2 N3 N4 A1 A2 A3 A4 A5 D1 D2 D3 D4 D5 D6 D7 D8 K1 K2 K3 K4 K5 F1 F2 F3 F4 F5 F6 H1 H2 H3 H4 H5 H6 H7 H8 H9 H10 H11 H12 H13 H14 H15 J1 J2 J3 J4 J5 J6 J7 J8 J9 J10 J11 J12 J13 J14 J15 J16 J17 J18 J19 P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 P11 P12 P13 P14 P15 P16 Q1 Q2 Q3 Q4 Q5 Q6 Q7 Q8 Q9 Q10 Q11 Q12 Q13 Q14 Q15 Q16 Q17 Q18 Q19 Q20 G1 G2 G3 G4 G5 G6 G7 G8 G9 G10 G11 G12 G13 G14 G15 B1 B2 B3 B4 B5 Y1 Y2 Y3 Y4 Y5 Y6 Y7 L1 L2 L3 L4 L5 L6 L7 L8 L9 L10 L11 L12 L13 L14 L15 L16 L17 L18 L19 L20 L21 L22 L23 L24 L25 L26 L27 L28 L29 L30 L31 L32 L33 L34 L35 L36 L37 L38 L39 L40 C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11 C12 C13 C14 C15 C16 C17 C18 C19 C20 C21 C22 C23 C24 C25 C26 C27 C28 C29 EV1 EV2 EV3 EV4 EV5 EV6 EV7 EV8 EV9 EV10 EV11 EV12 EV13 DV1 DV2 DV3 DV4 DV5 DV6 DV7 DV8 O1 O2 I1 I2 RS1 RS2 RS3 RS4 RS5 RS6 RS7 RS8 RS9 RS10 RS11 RS12 RS13 RS14 RS15 RS16 RS17 RS18 RS19 RS20 RS21 RS22 RS23 RS24) ;;
   "")       MUTANTS=(M1 M2 M3 M4 M5 M6) ;;
   *)        MUTANTS=("$@") ;;
 esac
@@ -144,6 +146,7 @@ for m in "${MUTANTS[@]}"; do
     C*)        suite="test_findings_evidence_20261218.py"; target="scripts/findings.py" ;;
     O*)        suite="test_job_kill_20261218.py"; target="scripts/consult.py" ;;
     I*)        suite="test_brief_echo_20261218.py"; target="scripts/validate_output.py" ;;
+    RS*)       suite="test_round_state_20261219.py"; target="scripts/consult.py" ;;
     R2|R3)     suite="test_round_20260822.py";  target="scripts/consult.py" ;;
     R*)        suite="test_round_20260822.py";  target="scripts/validate_output.py" ;;
     S*)        suite="test_round2_20260822.py"; target="scripts/validate_output.py" ;;

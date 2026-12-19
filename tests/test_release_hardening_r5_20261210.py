@@ -342,7 +342,7 @@ def test_a_seat_refused_for_consent_says_so(tmp_path, monkeypatch):
     brief = tmp_path / "b.md"
     brief.write_text("# brief\n", encoding="utf-8")
     _stub_probe(monkeypatch)
-    monkeypatch.setattr(C, "consented", lambda cfg_, n: True)
+    monkeypatch.setattr(C, "consented", lambda cfg_, n, **kw: True)
 
     def seat(cfg_, name, *a, **k):
         raise C.ConsentNeeded([name], [cfg_["seats"][name]], "(not sent)")

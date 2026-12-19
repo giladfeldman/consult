@@ -25,6 +25,31 @@
 - `dev/live_kill_check.ps1`: a live, headless check on Windows that a seat that runs past its time
   limit is stopped together with every process it started.
 - Install matrix updated for this release (`tests/matrix/results.md`).
+- **Answers stay private until the run ends.** Each answer (and REFUSAL file) is written to the
+  round's staging folder in the state folder and moved into `--out-dir` when the run ends, however
+  it ends, so a seat still running cannot read a finished peer's answer. A resume publishes what a
+  killed run left staged; a fresh round archives it with the round it belongs to.
+- consult warns when the state folder (which holds each round's answer key) is inside `--repo`,
+  `--out-dir` or a folder the brief names.
+- Consent is checked against the very environment the seat is launched with (built once in
+  `dispatch` and in the connection test, not twice).
+- `--yes` approves every substitute a round turns out to need, not only the first (rounds and
+  debates); a seat still refused after approval stops the round instead of looping.
+- A round that stops for consent or for the read check no longer archives the previous round first.
+- `run_round`, `dispatch` and `probe` apply the config they are given, so a library caller that
+  never loaded the config gets its own environment policy.
+- Resume: a dropped substitute's request is asked again (not the substitute by name, which barred
+  it from standing in); with no explicit request the default roster is kept and the dropped request
+  added; a substitute now asked for by name answers its own request and the one it stood in for is
+  asked again. Reconciliation reads the progress file once. After Ctrl-C the round waits up to 10 s
+  for a seat already writing its answer.
+- Project-settings guard follows each tool's own discovery, measured on this release's tools:
+  OpenCode from the folder up to the drive root, the home folder included, and a `.opencode` folder
+  counts unless it holds only the installer's `bin`; Codex only the trusted folders between the
+  project root and the folder (an untrusted project, or settings above the project root, no longer
+  stop the seat). The connection test is held to the same guard.
+- Without a TOML reader (Python < 3.11), Codex's own top-level keys (`projects."x".trust_level = ...`)
+  no longer make consent ask again.
 
 ## 1.1.0 - 2026-12-18
 

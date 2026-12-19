@@ -68,6 +68,8 @@ NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
 PROBE_TIMEOUT = int(os.environ.get("CONSULT_PROBE_TIMEOUT", "240"))
 # How long a cached availability answer may inform ORDERING. It never decides availability.
 HEALTH_STALE_S = 6 * 3600
+# After Ctrl-C, how long a round waits for workers already writing an answer.
+STOP_GRACE_S = 10
 
 
 # --------------------------------------------------------------------------- io helpers
@@ -160,13 +162,21 @@ def _write_json(path, obj, attempts=25):
 _ACTIVE = {"cfg": None}
 
 
+def _activate(cfg):
+    """Make `cfg` the configuration the helpers without a cfg argument read (the git, PATH and
+    kill helpers' environment policy). The engine's entry points call it, so a library caller
+    that never went through load_seats gets its own policy, not none (round 3)."""
+    if cfg is not None:
+        _ACTIVE["cfg"] = cfg
+
+
 def load_seats(environ=None):
     """The effective configuration: shipped registry + the user's overlay (consult_config)."""
     try:
         cfg, _sources = CFGMOD.load(environ)
     except CFGMOD.ConfigError as e:
         sys.exit("consult: configuration error: %s" % e)
-    _ACTIVE["cfg"] = cfg
+    _activate(cfg)
     bad = [r for r in (forbidden_seat_reason(cfg, n) for n in cfg.get("seats", {})) if r]
     if bad:
         sys.exit("consult: seats.json routes a model through a forbidden path:\n  " + "\n  ".join(bad))
@@ -482,7 +492,7 @@ def build_env(seat, cfg=None, source=None):
     return env
 
 
-def env_for_cwd(seat, env, cwd):
+def env_for_cwd(seat, env, cwd, cfg=None):
     """`env` with PWD pointed at `cwd` when the seat reads its folder from PWD.
 
     opencode takes its project folder from $PWD, not from the process cwd (measured
@@ -491,7 +501,7 @@ def env_for_cwd(seat, env, cwd):
     """
     if not seat.get("pwd_from_cwd"):
         return env
-    stripped = {k.upper() for k in env_policy(None)["strip"]} | {
+    stripped = {k.upper() for k in env_policy(cfg)["strip"]} | {
         k.upper() for k in (seat.get("scrub_env") or [])}
     if "PWD" in stripped:
         return env
@@ -1430,9 +1440,84 @@ _PROJECT_CONFIG = {"opencode": ("opencode.json", "opencode.jsonc", ".opencode"),
                               os.path.join(".claude", "settings.local.json"))}
 
 
-def project_config_files(seat, cwd):
-    """The project settings files `seat`'s tool would read when run in `cwd`: that folder and
-    every parent up to (not including) the home folder, whose files are the user's own."""
+def _ancestors(d):
+    """`d` and every parent of it, nearest first."""
+    out = [d]
+    while True:
+        parent = os.path.dirname(d)
+        if parent == d:
+            return out
+        out.append(parent)
+        d = parent
+
+
+def _opencode_counts(path):
+    """A `.opencode` folder is a settings folder (config, agents that pick the model,
+    plugins that run code) unless it holds nothing but the installer's `bin`."""
+    if not os.path.isdir(path):
+        return os.path.exists(path)
+    try:
+        return any(e != "bin" for e in os.listdir(path))
+    except OSError:
+        return True
+
+
+def _codex_trust(env):
+    """{normalised folder: trust_level} from the child's Codex user config, {} when it has none,
+    or None when it cannot be read exactly (no TOML reader, a parse error, or project-root
+    markers of its own) -- the caller then falls back to the wider walk."""
+    env = os.environ if env is None else env
+    path = os.path.join(env.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex"),
+                        "config.toml")
+    try:
+        with io.open(path, encoding="utf-8-sig") as fh:
+            text = fh.read()
+    except OSError:
+        return {} if not os.path.exists(path) else None
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+    except Exception:  # noqa: BLE001 -- no reader or invalid TOML: trust cannot be read exactly
+        return None
+    if "project_root_markers" in data:
+        return None
+    out = {}
+    for k, v in (data.get("projects") or {}).items():
+        if isinstance(v, dict) and isinstance(k, str):
+            out[os.path.normcase(os.path.realpath(k))] = v.get("trust_level")
+    return out
+
+
+def _codex_layers(start, env):
+    """The folders whose .codex/config.toml Codex loads when run in `start`, or None when that
+    cannot be known exactly. Measured on codex-cli 0.178.0 (2026-12-19, `codex mcp list` with a
+    throwaway CODEX_HOME): only the folders from the project root (the nearest folder holding
+    a .git file or folder; with none, `start` itself) down to `start`, and each only when the
+    nearest trust entry at or above it, up to the root, says "trusted"."""
+    trust = _codex_trust(env)
+    if trust is None:
+        return None
+    chain = _ancestors(start)
+    root = next((i for i, d in enumerate(chain) if os.path.exists(os.path.join(d, ".git"))), 0)
+    chain = chain[:root + 1]
+    layers = []
+    for i, d in enumerate(chain):
+        level = next((trust[os.path.normcase(x)] for x in chain[i:]
+                      if os.path.normcase(x) in trust), None)
+        if level == "trusted":
+            layers.append(d)
+    return layers
+
+
+def project_config_files(seat, cwd, env=None):
+    """The project settings files `seat`'s tool would read when run in `cwd` (`env`: the child's
+    environment), following each tool's own discovery (round 7, measured 2026-12-19):
+    - OpenCode: every folder from `cwd` up to the drive root, the home folder and above
+      included (opencode 2.6.3 loaded them all, Git or not). `~/.config/opencode` is the
+      user's own config, covered by consent.
+    - Codex: the trusted folders between the project root and `cwd` (see _codex_layers); when
+      the trust cannot be read, every folder up to the home folder.
+    - Claude without --restricted: every folder up to (not including) the home folder."""
     tool = os.path.basename(str(seat.get("cli") or (seat.get("argv") or [""])[0])).lower()
     tool = re.sub(r"\.(exe|cmd|ps1|bat)$", "", tool)
     names = _PROJECT_CONFIG.get(tool, ())
@@ -1442,14 +1527,19 @@ def project_config_files(seat, cwd):
         return []
     # REAL PATHS: the tool resolves links and junctions before it looks for settings (round 7).
     home = os.path.normcase(os.path.realpath(os.path.expanduser("~")))
-    found, d = [], os.path.realpath(cwd)
-    while os.path.normcase(d) != home:
-        found += [os.path.join(d, n) for n in names if os.path.exists(os.path.join(d, n))]
-        parent = os.path.dirname(d)
-        if parent == d:
-            break
-        d = parent
-    return found
+    start = os.path.realpath(cwd)
+    if tool == "opencode":
+        return [os.path.join(d, n) for d in _ancestors(start) for n in names
+                if _opencode_counts(os.path.join(d, n))]
+    layers = _codex_layers(start, env) if tool == "codex" else None
+    if layers is None:
+        layers = []
+        for d in _ancestors(start):
+            if os.path.normcase(d) == home:
+                break
+            layers.append(d)
+    return [os.path.join(d, n) for d in layers if os.path.normcase(d) != home
+            for n in names if os.path.exists(os.path.join(d, n))]
 
 
 def dispatch(cfg, name, prompt, repo=None, timeout=None, extra_argv=None, stdin_text=None,
@@ -1464,7 +1554,14 @@ def dispatch(cfg, name, prompt, repo=None, timeout=None, extra_argv=None, stdin_
     stdin, and that reads the brief every time.
     """
     seat = cfg["seats"][name]
-    if not consented(cfg, name):
+    _activate(cfg)
+    # ONE ENVIRONMENT, CHECKED AND LAUNCHED (round 5): the consent check and the launch each
+    # built their own, so a change between the two reached the child unapproved.
+    try:
+        env0 = build_env(seat, cfg)
+    except Exception as e:  # an env that cannot be built names no destination
+        raise ConsentNeeded([name], [seat], "(not sent)") from e
+    if not consented(cfg, name, env=env0):
         raise ConsentNeeded([name], [seat], "(not sent)")
     binpath, how = seat_binary(cfg, name)
     if not binpath:
@@ -1496,13 +1593,13 @@ def dispatch(cfg, name, prompt, repo=None, timeout=None, extra_argv=None, stdin_
     else:
         cwd = repo or os.getcwd()
         cleanup = None
-    _pc = project_config_files(seat, cwd)
+    _pc = project_config_files(seat, cwd, env0)
     if _pc:
         if cleanup:
             shutil.rmtree(cleanup, ignore_errors=True)
         raise ProjectConfigRefused(name, _pc)
 
-    env = env_for_cwd(seat, build_env(seat, cfg), cwd)
+    env = env_for_cwd(seat, env0, cwd, cfg)
     t0 = time.time()
     m0 = time.monotonic()
     if needs_powershell(binpath):
@@ -1879,8 +1976,14 @@ def probe(cfg, name):
     another vendor's quota.
     """
     seat = cfg["seats"][name]
-    # A probe is contact: the same guard as run_seat, whoever calls it.
-    if not consented(cfg, name):
+    _activate(cfg)
+    # A probe is contact: the same guard as run_seat, whoever calls it -- checked against the
+    # very environment the probe launches with (round 5).
+    try:
+        env = build_env(seat, cfg)
+    except Exception as e:  # an env that cannot be built names no destination
+        raise ConsentNeeded([name], [seat], "(not started)") from e
+    if not consented(cfg, name, env=env):
         raise ConsentNeeded([name], [seat], "(not started)")
     binpath, how = seat_binary(cfg, name)
     if not binpath:
@@ -1890,7 +1993,6 @@ def probe(cfg, name):
                 "first_attempt_verdict": None,
                 "reason": "%s not resolvable in bash OR PowerShell" % seat["cli"]}
 
-    env = build_env(seat, cfg)
     if seat.get("probe_mode") == "auth-status":
         return _probe_auth_status(seat, name, binpath, env,
                                   policy=(cfg.get("policy") or {}).get("claude_auth", "any"))
@@ -1907,7 +2009,16 @@ def probe(cfg, name):
         argv[0] = binpath
         argv.append("Reply with exactly: %s" % nonce)
         cwd = tempfile.mkdtemp(prefix="consult-probe-")
-        penv = env_for_cwd(seat, env, cwd)
+        # THE PROBE IS CONTACT TOO: a settings file above its scratch folder would route the
+        # PONG where consent never looked (round 7), the same guard as dispatch.
+        _pc = project_config_files(seat, cwd, env)
+        if _pc:
+            shutil.rmtree(cwd, ignore_errors=True)
+            return {"seat": name, "provider": seat["provider"], "display": seat["display"],
+                    "verdict": "PROJECT_CONFIG", "ok": False, "seconds": 0.0,
+                    "attempts": attempt, "first_attempt_verdict": None,
+                    "reason": str(ProjectConfigRefused(name, _pc))}
+        penv = env_for_cwd(seat, env, cwd, cfg)
         t0 = time.time()
         if needs_powershell(binpath):
             out, err, rc, to = _run_powershell_seat(argv, cwd, PROBE_TIMEOUT, penv)
@@ -2028,6 +2139,12 @@ def ladder(cfg, key):
     return [c for c in raw if c != key and c not in named_only], fixed
 
 
+def _default_request(cfg):
+    """What a round with no explicit request asks for."""
+    return ([t for t in cfg["default_roster"] if not t.startswith("@")]
+            or roster_for_tier(cfg, 2))
+
+
 def build_roster(cfg, requested=None, probe_seats=True, substitute_auth=False, answered=(),
                  may_contact=None):
     """Resolve the requested seats, probe them, and apply the substitution ladder.
@@ -2038,9 +2155,9 @@ def build_roster(cfg, requested=None, probe_seats=True, substitute_auth=False, a
     `answered` (a --resume) names seats that already answered OK. A seat asked for BY NAME
     that already answered goes on the roster unprobed: a probe could only evict it, or buy a
     substitute to re-review what it already reviewed (measured 2026-09-28 -- see
-    run_round). Only the head of the ladder: the checkpoint does not record which ask a
-    substitute answered, so an answered opus cannot be matched to `sol` or `grok`. The
-    ladder still reaches it, and run_round then reuses its answer instead of re-running it.
+    run_round). Only the head of the ladder, by design: a request a substitute answered is
+    probed again, because the seat asked for may add a provider (test_resume_merge). The
+    ladder still reaches the substitute, and run_round then reuses its answer.
 
     AUTH READINESS GATE (2026-10-01). A REQUESTED seat whose probe says AUTH is NOT
     walked down the ladder: it is reported as AUTH_BLOCKED and listed in
@@ -2051,8 +2168,7 @@ def build_roster(cfg, requested=None, probe_seats=True, substitute_auth=False, a
     deliberately. AUTH on a FALLBACK candidate is still just skipped: nobody asked for it.
     """
     names = []
-    for tok in (requested or [t for t in cfg["default_roster"] if not t.startswith("@")]
-                or roster_for_tier(cfg, 2)):
+    for tok in (requested or _default_request(cfg)):
         key = resolve_alias(cfg, tok)
         if key is None:
             names.append(("__unknown__", tok))
@@ -2283,9 +2399,9 @@ _DESTINATION_VARS = ("OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_CON
                      "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME")
 
 
-def _effective_destination(seat, cfg):
+def _effective_destination(seat, cfg, env=None):
     try:
-        env = build_env(seat, cfg)
+        env = build_env(seat, cfg) if env is None else env
     except Exception:  # noqa: BLE001 -- an env that cannot be built never matches a consent (consented)
         return {"error": "environment could not be built"}
     out = {}
@@ -2321,6 +2437,8 @@ _OC_SUBST = re.compile(r"\{(file|env):([^}]+)\}")
 
 
 _TOML_HEADER = re.compile(r"""^\s*\[\[?\s*(?:"([^"\\]*)"|'([^']*)'|([A-Za-z0-9_-]+))""")
+# The first segment of a key line: `projects.x = 1`, `"projects".x = 1`, `notice = {...}`.
+_TOML_KEY = re.compile(r"""^\s*(?:"([^"\\]*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*[.=]""")
 
 
 def _codex_routing_text(text):
@@ -2329,13 +2447,22 @@ def _codex_routing_text(text):
     header; otherwise the whole file decides."""
     if '"""' in text or "'''" in text:
         return {"whole_file": text}
-    kept, own = [], False
+    kept, own, root = [], False, True
     for ln in text.lstrip("﻿").splitlines():
         m = _TOML_HEADER.match(ln)
         if m:
             own = (m.group(1) or m.group(2) or m.group(3)) in _CODEX_OWN_TABLES
+            root = False
         elif ln.lstrip().startswith("["):
             own = False   # a header the pattern cannot read is kept, never inherits "own"
+            root = False
+        elif root:
+            # A TOP-LEVEL KEY OF AN OWN TABLE is the same table (review of 2026-12-11): Codex may write
+            # `projects."C:\\x".trust_level = "trusted"` or `notice = {...}` before any header,
+            # and the tomllib path drops it as the top-level key it is.
+            k = _TOML_KEY.match(ln)
+            if k and (k.group(1) or k.group(2) or k.group(3)) in _CODEX_OWN_TABLES:
+                continue
         if not own:
             kept.append(ln.strip())
     return {"text_minus_own_tables": [ln for ln in kept if ln]}
@@ -2405,15 +2532,15 @@ def user_config_routing(seat, env=None):
     return out
 
 
-def _child_user_config(seat, cfg):
+def _child_user_config(seat, cfg, env=None):
     """user_config_routing in the child's environment (round 9: set_env can move CODEX_HOME)."""
     try:
-        return user_config_routing(seat, build_env(seat, cfg))
+        return user_config_routing(seat, build_env(seat, cfg) if env is None else env)
     except Exception:  # noqa: BLE001 -- an env that cannot be built never matches a consent
         return {"unbuildable": True}
 
 
-def consent_fingerprint(seat, cfg=None):
+def consent_fingerprint(seat, cfg=None, env=None):
     """What the user agreed to: this provider, through this command, with these arguments.
     Consent recorded by NAME alone survived a config that pointed the same name somewhere
     else, so a changed destination was never asked about."""
@@ -2433,14 +2560,15 @@ def consent_fingerprint(seat, cfg=None):
             "restricted_add_dirs": seat.get("restricted_add_dirs"),
             "prompt_mode": seat.get("prompt_mode"),
             # The gateway and config the child will actually use, after the env policy.
-            "effective": _effective_destination(seat, cfg),
-            "user_config": _child_user_config(seat, cfg)}
+            "effective": _effective_destination(seat, cfg, env),
+            "user_config": _child_user_config(seat, cfg, env)}
     return hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
-def consented(cfg, seat_name):
+def consented(cfg, seat_name, env=None):
     """Has the user agreed that this seat may receive briefs? Preapproved in the user's config,
-    or recorded by an earlier `--allow-seat` / `--yes` FOR THE SAME DESTINATION."""
+    or recorded by an earlier `--allow-seat` / `--yes` FOR THE SAME DESTINATION. `env`: the
+    child environment the caller will launch with, so the check and the launch see one."""
     if seat_name in ((cfg.get("consent") or {}).get("preapproved") or []):
         return True
     rec = (_load_consent().get("approved") or {}).get(seat_name)
@@ -2448,9 +2576,9 @@ def consented(cfg, seat_name):
         return False
     seat = (cfg.get("seats") or {}).get(seat_name)
     # An environment that cannot be built names no destination, so nothing was agreed to.
-    if "error" in _effective_destination(seat or {}, cfg):
+    if "error" in _effective_destination(seat or {}, cfg, env):
         return False
-    return rec.get("fingerprint") == consent_fingerprint(seat, cfg)
+    return rec.get("fingerprint") == consent_fingerprint(seat, cfg, env)
 
 
 def record_consent(cfg, seat_names):
@@ -2581,7 +2709,7 @@ def _quote_analysis_lines(analysis):
     return "\n".join(out)
 
 
-def write_seat_result(out_dir, idx, res):
+def write_seat_result(out_dir, idx, res, stage=None):
     """Persist ONE seat's answer the moment it arrives.
 
     Until 2026-08-22 every answer was held in memory and written only after the LAST seat
@@ -2589,8 +2717,13 @@ def write_seat_result(out_dir, idx, res):
     a closed lid, a power blip, a Ctrl-C -- lost all three reviews, including the two that had
     already come back, and burned three vendors' quota for nothing. Now the loss window is one
     seat, and a re-run picks up the rest.
+
+    `stage`: write there instead (a round's private staging folder, published to --out-dir
+    when the run ends), so a running seat cannot read a peer's finished answer.
     """
     stem = _seat_stem(idx, res["seat"])
+    out_dir = stage or out_dir
+    os.makedirs(out_dir, exist_ok=True)
     md = os.path.join(out_dir, stem + ".md")
     with io.open(md, "w", encoding="utf-8", newline="") as fh:
         fh.write("<!-- seat=%s provider=%s verdict=%s seconds=%.1f attempts=%s -->\n\n"
@@ -2672,8 +2805,9 @@ def _file_sha256(path):
         return None
 
 
-def checkpoint_seat(out_dir, idx, res):
-    """Append one seat to the round's progress file, atomically."""
+def checkpoint_seat(out_dir, idx, res, stage=None):
+    """Append one seat to the round's progress file, atomically. `stage`: where the answer
+    file was written (its digest is taken there; publishing moves the same bytes)."""
     with _ckpt_lock:
         path = os.path.join(out_dir, CHECKPOINT)
         data = _read_json(path, {"seats": {}})
@@ -2689,7 +2823,8 @@ def checkpoint_seat(out_dir, idx, res):
             "stream_errors": res.get("stream_errors"),
             "substituted_for": res.get("substituted_for"),
             # What a --resume checks before it reuses the answer: the bytes written now.
-            "sha256": _file_sha256(os.path.join(out_dir, _seat_stem(idx, res["seat"]) + ".md")),
+            "sha256": _file_sha256(os.path.join(stage or out_dir,
+                                                _seat_stem(idx, res["seat"]) + ".md")),
         }
         data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         _write_json(path, data)
@@ -2753,6 +2888,58 @@ def _round_secret_path(out_dir):
     return os.path.join(STATE_DIR, "rounds", key.hexdigest()[:24] + ".json")
 
 
+def _round_stage_dir(out_dir):
+    """Where a round's answers wait until the run ends: beside its key, in the state folder."""
+    return _round_secret_path(out_dir)[:-len(".json")] + ".answers"
+
+
+def _publish_staged(stage, out_dir):
+    """Move every staged answer into --out-dir. Returns the names moved. Only this round's own
+    file names; the staging folder is removed only when empty (never a recursive delete)."""
+    moved = []
+    try:
+        names = sorted(os.listdir(stage))
+    except OSError:
+        return moved
+    for n in names:
+        src = os.path.join(stage, n)
+        if not (_ROUND_OUTPUT.match(n) and os.path.isfile(src)):
+            continue
+        try:
+            os.replace(src, os.path.join(out_dir, n))
+            moved.append(n)
+        except OSError as e:
+            print("consult: WARNING could not publish %s from %s (%s)" % (n, stage, e))
+    try:
+        os.rmdir(stage)
+    except OSError:
+        pass
+    return moved
+
+
+def _real_inside(path, root):
+    try:
+        p = os.path.normcase(os.path.realpath(path))
+        r = os.path.normcase(os.path.realpath(root))
+        return os.path.commonpath([p, r]) == r
+    except (ValueError, OSError):
+        return False
+
+
+def _warn_state_exposed(repo, out_dir, extra_dirs=()):
+    """THE ANSWER KEY'S FOLDER MUST NOT BE ONE THE SEATS ARE GIVEN (round 3). The state folder
+    holds each round's token key and planted quotes; inside --repo, --out-dir or a folder the
+    brief names, a seat browsing what it was given can find them. Returns the folders named."""
+    roots = [d for d in [repo, out_dir] + list(extra_dirs or []) if d]
+    hit = [d for d in roots if _real_inside(STATE_DIR, d)]
+    if hit:
+        print("consult: WARNING the state folder %s (it holds the round's answer key) is inside "
+              "%s, which the seats can read -- a seat that finds it can pass the proof of "
+              "reading without opening a file. Set CONSULT_STATE to a folder outside it."
+              % (STATE_DIR, ", ".join(hit)))
+    return hit
+
+
 def _challenge_public(challenge):
     """The challenge as it may be shown: which lines were asked, never their text."""
     return [{"file": c.get("file"), "line": c.get("line")} for c in (challenge or [])]
@@ -2781,8 +2968,13 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     a config key: a config file must never be able to skip the clause."""
     # The report's first line: which evidence rule labels this round (always on since 1.2).
     print(F.policy_line())
+    _activate(cfg)
     _rid = uuid.uuid4().hex
     os.makedirs(out_dir, exist_ok=True)
+    # ANSWERS ARE STAGED IN THE STATE FOLDER UNTIL THIS RUN ENDS (round 3): written straight
+    # into --out-dir, a fast seat's finished answer sat where its still-running peers could
+    # read it. A hard kill leaves them staged; the next run of this --out-dir publishes them.
+    _stage = _round_stage_dir(out_dir)
     original_brief = os.path.abspath(brief_path)
     # BEFORE the archiver touches anything: a brief inside --out-dir is a natural layout
     # and used to be archived away under the round's own feet.
@@ -2793,6 +2985,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     with io.open(brief_path, encoding="utf-8", errors="replace") as _bf:
         _named_for_binding = brief_named_paths(_bf.read(), repo)
     binding = round_binding(cfg, brief_path, repo=repo, named=_named_for_binding)
+    if resume:
+        _publish_staged(_stage, out_dir)      # answers a killed run left staged
     try:
         done = load_checkpoint(out_dir, binding) if resume else {}
     except StateFileCorrupt as e:
@@ -2805,12 +2999,22 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         _gone = [n for n, r in done.items() if r.get("verdict") == "OK"
                  and (not r.get("sha256") or _file_sha256(
                      os.path.join(out_dir, r.get("file") or "-")) != r.get("sha256"))]
+        # THE REQUEST IS ASKED AGAIN, NOT THE SEAT (round 7): requeueing opus, which had
+        # answered for sonnet, named opus and so barred it from standing in for sonnet. With
+        # no explicit request the default roster is the request, made explicit so a dropped
+        # answer from outside it is really asked again, as the message says.
+        _gone_for = []
         for n in _gone:
-            print("consult: --resume: %s's answer file %s is missing or changed -- it is asked "
-                  "again" % (n, done[n].get("file")))
+            _for = done[n].get("substituted_for") or n
+            print("consult: --resume: %s's answer file %s is missing or changed -- %s is asked "
+                  "again" % (n, done[n].get("file"), _for))
             done.pop(n)
-        if requested:
-            requested = list(requested) + [n for n in _gone if n not in requested]
+            if _for not in _gone_for:
+                _gone_for.append(_for)
+        if _gone_for:
+            requested = list(requested or _default_request(cfg))
+            requested += [n for n in _gone_for
+                          if n not in [resolve_alias(cfg, x) or x for x in requested]]
         _key = _read_json(_round_secret_path(out_dir), {}).get("nonce")
         _was = _read_json(os.path.join(out_dir, CHECKPOINT), {}).get("nonce_sha256")
         if not _key:
@@ -2829,6 +3033,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         # to a different brief.
         resume = False
     stale_files = []
+    named = set()
     if not resume:
         with io.open(brief_path, encoding="utf-8", errors="replace") as fh:
             named = brief_named_files(fh.read(), out_dir)
@@ -2839,15 +3044,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
             # _archive-01/ (reported 2026-09-24). Keep its top-level entry under out_dir.
             rel = os.path.relpath(original_brief, os.path.abspath(out_dir))
             named = set(named) | {rel.replace("\\", "/").split("/")[0]}
-        archived, stale_files = clear_round_dir(out_dir, keep=named)
-        if archived:
-            print("consult: archived a previous round to %s" % archived)
-        if named:
-            print("consult: kept in place because the brief names them: %s"
-                  % ", ".join(sorted(named)))
-        for _name, _err in stale_files:
-            print("consult: WARNING could not archive %r (%s) -- it stays in the round "
-                  "directory and will be read as part of THIS round" % (_name, _err))
+        # The previous round is archived only once every seat on the roster is approved
+        # (below): a round refused for consent used to have moved it already (round 4).
     else:
         # Resuming reuses the ORIGINAL nonce and challenge, or the seats already on disk
         # would have been graded against questions this run is not asking.
@@ -2914,6 +3112,21 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     # running, so a peer could pass by reading it.
 
     answered = set(n for n, r in done.items() if r.get("verdict") == V.OK)
+    # A REQUEST ANSWERED EARLIER IS ANSWERED BY THE SEAT THAT ANSWERED IT (round 7). A
+    # substitute that is now asked for BY NAME answers its own request: a named seat never
+    # stands in for another (build_roster), and keeping it on the old request left its own
+    # request unanswered on every resume. The old request is asked again.
+    # (The default roster is a request by name too: build_roster bars its seats from standing in.)
+    _named_now = {resolve_alias(cfg, x) or x for x in (requested or _default_request(cfg))}
+    _reassigned = []
+    for _n, _r in sorted(done.items()):
+        _for = _r.get("substituted_for")
+        if _r.get("verdict") == V.OK and _for and _for != _n and _n in _named_now:
+            print("consult: --resume: %s's earlier answer stood in for %s; %s is asked for by "
+                  "name now, so it is %s's own answer and %s is asked again"
+                  % (_n, _for, _n, _n, _for))
+            _r["substituted_for"] = None
+            _reassigned.append(_n)
     roster, meta = build_roster(cfg, requested,
                                 substitute_auth=bool(cfg.get("substitute_auth")),
                                 answered=answered,
@@ -2922,13 +3135,16 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         raise ConsentNeeded(meta["needs_consent"],
                             [cfg["seats"][n] for n in meta["needs_consent"]], out_dir,
                             extra_dirs=extra_read_dirs)
-    probe_refusals = write_probe_refusals(out_dir, meta.get("probes"))
-    if meta.get("auth_blocked"):
-        raise SeatAuthNotReady(meta["auth_blocked"])
-
+    # CONSENT, per destination, after substitution and before anything is sent -- and before
+    # the previous round is archived (round 4).
+    need = [e["seat"] for e in roster if not consented(cfg, e["seat"])]
+    if need:
+        raise ConsentNeeded(need, [cfg["seats"][n] for n in need], out_dir,
+                            extra_dirs=extra_read_dirs)
     # READABILITY PREFLIGHT. A seat that cannot open a file the brief names reviews the brief
     # alone, and its answer still looks like a review. Claude seats are given each outside
-    # folder (--add-dir); a seat confined to its workspace stops the round here instead.
+    # folder (--add-dir); a seat confined to its workspace stops the round here instead --
+    # before the previous round is archived, as a round not started archives nothing.
     for entry in roster:
         reads = (cfg["seats"].get(entry["seat"]) or {}).get("reads", "anywhere")
         if reads == "workspace" and outside:
@@ -2936,17 +3152,30 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                 "seat %s can read only inside --repo, and the brief names %d path(s) outside "
                 "it: %s. Pass a --repo that contains them." % (
                     entry["seat"], len(outside), ", ".join(outside[:5])))
-
-    # CONSENT, per destination, after substitution and before anything is sent.
-    need = [e["seat"] for e in roster if not consented(cfg, e["seat"])]
-    if need:
-        raise ConsentNeeded(need, [cfg["seats"][n] for n in need], out_dir,
-                            extra_dirs=extra_read_dirs)
+    if not resume:
+        # A killed earlier run's staged answers belong to the round being archived.
+        _publish_staged(_stage, out_dir)
+        archived, stale_files = clear_round_dir(out_dir, keep=named)
+        if archived:
+            print("consult: archived a previous round to %s" % archived)
+        if named:
+            print("consult: kept in place because the brief names them: %s"
+                  % ", ".join(sorted(named)))
+        for _name, _err in stale_files:
+            print("consult: WARNING could not archive %r (%s) -- it stays in the round "
+                  "directory and will be read as part of THIS round" % (_name, _err))
+    probe_refusals = write_probe_refusals(out_dir, meta.get("probes"))
+    if meta.get("auth_blocked"):
+        raise SeatAuthNotReady(meta["auth_blocked"])
+    _warn_state_exposed(repo, out_dir, extra_read_dirs)
 
     # The nonce and challenges belong to the ROUND, so a resume must reuse them.
     # THE ANSWER KEY IS KEPT OUT OF --out-dir. The progress file there records only which
     # lines were asked; the nonce and the quote texts live in the state folder.
     _ck = _read_json(os.path.join(out_dir, CHECKPOINT), {"seats": {}}) if resume else {}
+    for _n in _reassigned:
+        if isinstance((_ck.get("seats") or {}).get(_n), dict):
+            _ck["seats"][_n]["substituted_for"] = None
     _secret = _read_json(_round_secret_path(out_dir), {}) if resume else {}
     # ONE CHALLENGE PER SEAT, drawn only from files the brief names inside --repo, each seeded
     # from a key only this process holds, and no line given to two seats. A seat's answer
@@ -3031,80 +3260,94 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     # most of a working day. Threads are correct here: subprocess.run releases the GIL, and
     # each seat writes only its own files.
     results = [None] * len(roster)
-    if len(roster) > 1 and not os.environ.get("CONSULT_SERIAL"):
-        import threading
-        errs = {}
+    try:
+        if len(roster) > 1 and not os.environ.get("CONSULT_SERIAL"):
+            import threading
+            errs = {}
 
-        def _work(idx, entry):
-            prior = done.get(entry["seat"])
-            if prior and prior.get("verdict") == V.OK:
-                results[idx] = dict(prior, seat=entry["seat"], text="", resumed=True,
-                                    display=entry.get("display"))
-                return
-            try:
-                results[idx] = run_seat(cfg, entry["seat"], brief_path,
-                                       _seat_key(nonce, entry["seat"], generations),
-                                       repo=repo, challenge=challenges.get(entry["seat"]),
-                                       extra_read_dirs=extra_read_dirs)
-                results[idx]["substituted_for"] = entry.get("substituted_for")
-                # A seat stopped by an interrupt is not a result: writing it would leave a
-                # "not started" row for a --resume to read as an answer that failed.
-                if _rid in _STOPPED_ROUNDS and results[idx].get("verdict") != V.OK:
+            def _work(idx, entry):
+                prior = done.get(entry["seat"])
+                if prior and prior.get("verdict") == V.OK:
+                    results[idx] = dict(prior, seat=entry["seat"], text="", resumed=True,
+                                        display=entry.get("display"))
                     return
-                write_seat_result(out_dir, idx + 1, results[idx])
-                checkpoint_seat(out_dir, idx + 1, results[idx])
-            except Exception as e:  # noqa: BLE001 -- a crashed seat is a REFUSAL,
-                errs[idx] = e       # never a silently missing row
-                results[idx] = {"seat": entry["seat"], "provider": entry["provider"],
-                                "display": entry["display"], "verdict": V.CRASHED,
-                                "reason": _raised_reason(e), "text": "",
-                                "chars": 0, "seconds": 0.0, "rc": None,
-                                "raw_stdout": "", "stderr": repr(e)}
+                try:
+                    results[idx] = run_seat(cfg, entry["seat"], brief_path,
+                                           _seat_key(nonce, entry["seat"], generations),
+                                           repo=repo, challenge=challenges.get(entry["seat"]),
+                                           extra_read_dirs=extra_read_dirs)
+                    results[idx]["substituted_for"] = entry.get("substituted_for")
+                    # A seat stopped by an interrupt is not a result: writing it would leave a
+                    # "not started" row for a --resume to read as an answer that failed.
+                    if _rid in _STOPPED_ROUNDS and results[idx].get("verdict") != V.OK:
+                        return
+                    write_seat_result(out_dir, idx + 1, results[idx], stage=_stage)
+                    checkpoint_seat(out_dir, idx + 1, results[idx], stage=_stage)
+                except Exception as e:  # noqa: BLE001 -- a crashed seat is a REFUSAL,
+                    errs[idx] = e       # never a silently missing row
+                    results[idx] = {"seat": entry["seat"], "provider": entry["provider"],
+                                    "display": entry["display"], "verdict": V.CRASHED,
+                                    "reason": _raised_reason(e), "text": "",
+                                    "chars": 0, "seconds": 0.0, "rc": None,
+                                    "raw_stdout": "", "stderr": repr(e)}
 
-        threads = [threading.Thread(target=_work, args=(i, e), daemon=True)
-                   for i, e in enumerate(roster)]
-        for t in threads:
-            t.consult_round = _rid
-            t.start()
-        try:
+            threads = [threading.Thread(target=_work, args=(i, e), daemon=True)
+                       for i, e in enumerate(roster)]
             for t in threads:
-                # A bounded join, so Ctrl-C reaches this thread on Windows too.
-                while t.is_alive():
-                    t.join(0.5)
-        except BaseException:
-            n_killed = kill_live_seats(_rid)
-            print("consult: interrupted -- stopped %d running seat process(es)" % n_killed)
-            raise
-    else:
-        for i, entry in enumerate(roster):
-            prior = done.get(entry["seat"])
-            if prior and prior.get("verdict") == V.OK:
-                results[i] = dict(prior, seat=entry["seat"], text="", resumed=True,
-                                  display=entry.get("display"))
-                continue
-            _me = __import__("threading").current_thread()
-            _was = getattr(_me, "consult_round", None)
-            _me.consult_round = _rid
+                t.consult_round = _rid
+                t.start()
             try:
-                results[i] = run_seat(cfg, entry["seat"], brief_path,
-                                      _seat_key(nonce, entry["seat"], generations), repo=repo,
-                                      challenge=challenges.get(entry["seat"]),
-                                      extra_read_dirs=extra_read_dirs)
-                results[i]["substituted_for"] = entry.get("substituted_for")
-                write_seat_result(out_dir, i + 1, results[i])
-                checkpoint_seat(out_dir, i + 1, results[i])
-            except Exception as e:  # noqa: BLE001 -- a crashed seat becomes a refusal row, never a missing row
-                # The threaded path has always caught this; the serial path (one seat) did
-                # not, so a single-seat round raised a raw traceback out of run_round.
-                results[i] = {"seat": entry["seat"], "provider": entry["provider"],
-                              "display": entry["display"], "verdict": V.CRASHED,
-                              "reason": _raised_reason(e), "text": "",
-                              "chars": 0, "seconds": 0.0, "rc": None,
-                              "raw_stdout": "", "stderr": repr(e)}
-                write_seat_result(out_dir, i + 1, results[i])
-                checkpoint_seat(out_dir, i + 1, results[i])
-            finally:
-                _me.consult_round = _was
+                for t in threads:
+                    # A bounded join, so Ctrl-C reaches this thread on Windows too.
+                    while t.is_alive():
+                        t.join(0.5)
+            except BaseException as _stop:
+                n_killed = kill_live_seats(_rid)
+                print("consult: interrupted -- stopped %d running seat process(es)" % n_killed)
+                # A WORKER ALREADY HOLDING AN ANSWER FINISHES WRITING IT (round 7): re-raising
+                # at once let the process exit between a validated OK and its checkpoint, and
+                # the next --resume paid for that seat again. Bounded; a second Ctrl-C ends it.
+                _deadline = time.monotonic() + STOP_GRACE_S
+                try:
+                    for t in threads:
+                        while t.is_alive() and time.monotonic() < _deadline:
+                            t.join(0.2)
+                except BaseException:  # noqa: BLE001 -- a second interrupt stops the wait
+                    pass
+                raise _stop
+        else:
+            for i, entry in enumerate(roster):
+                prior = done.get(entry["seat"])
+                if prior and prior.get("verdict") == V.OK:
+                    results[i] = dict(prior, seat=entry["seat"], text="", resumed=True,
+                                      display=entry.get("display"))
+                    continue
+                _me = __import__("threading").current_thread()
+                _was = getattr(_me, "consult_round", None)
+                _me.consult_round = _rid
+                try:
+                    results[i] = run_seat(cfg, entry["seat"], brief_path,
+                                          _seat_key(nonce, entry["seat"], generations), repo=repo,
+                                          challenge=challenges.get(entry["seat"]),
+                                          extra_read_dirs=extra_read_dirs)
+                    results[i]["substituted_for"] = entry.get("substituted_for")
+                    write_seat_result(out_dir, i + 1, results[i], stage=_stage)
+                    checkpoint_seat(out_dir, i + 1, results[i], stage=_stage)
+                except Exception as e:  # noqa: BLE001 -- a crashed seat becomes a refusal row, never a missing row
+                    # The threaded path has always caught this; the serial path (one seat) did
+                    # not, so a single-seat round raised a raw traceback out of run_round.
+                    results[i] = {"seat": entry["seat"], "provider": entry["provider"],
+                                  "display": entry["display"], "verdict": V.CRASHED,
+                                  "reason": _raised_reason(e), "text": "",
+                                  "chars": 0, "seconds": 0.0, "rc": None,
+                                  "raw_stdout": "", "stderr": repr(e)}
+                    write_seat_result(out_dir, i + 1, results[i], stage=_stage)
+                    checkpoint_seat(out_dir, i + 1, results[i], stage=_stage)
+                finally:
+                    _me.consult_round = _was
+    finally:
+        # The run is over, however it ended: its answers become readable now.
+        _publish_staged(_stage, out_dir)
 
     for i, entry in enumerate(roster, start=1):
         res = results[i - 1]
@@ -3158,8 +3401,11 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     # is the summary. A wrong `chars` there is a silently wrong value in a published artifact
     # with no test failing: the exact class this skill exists to catch, in its own output.
     reconciled = []
-    _fresh = load_checkpoint(out_dir)
-    _fresh_key = _read_json(os.path.join(out_dir, CHECKPOINT), {}).get("nonce_sha256")
+    # ONE READ: the rows and the key hash come from the same bytes (round 7). Two reads let a
+    # file replaced between them pair another round's rows with this round's hash.
+    _fresh_data = _read_json(os.path.join(out_dir, CHECKPOINT), {})
+    _fresh = (_fresh_data.get("seats") or {}) if isinstance(_fresh_data, dict) else {}
+    _fresh_key = _fresh_data.get("nonce_sha256") if isinstance(_fresh_data, dict) else None
     if _fresh and _fresh_key != _hl.sha256(nonce.encode("utf-8")).hexdigest():
         print("consult: WARNING %s now belongs to another round -- this round's rows are "
               "published as they ran, not corrected from it" % CHECKPOINT)
@@ -3331,6 +3577,30 @@ def _consent_gate(cfg, names, out_dir, a):
     return [n for n in names if not consented(cfg, n)]
 
 
+def _with_yes(cfg, start, yes, announce=True):
+    """Run `start()`; with --yes, approve each seat a ConsentNeeded names and start again.
+
+    EVERY SUBSTITUTE THE ROUND NEEDS, not only the first (round 3): two tries stopped at the
+    second unapproved rung when the first approved substitute then failed its probe. Ends
+    when no new seat is named: a seat approved here and still refused (an environment that
+    cannot be built) raises, never loops."""
+    approved = set()
+    while True:
+        try:
+            return start()
+        except ConsentNeeded as e:
+            new = [n for n in e.names if n not in approved]
+            if not yes or not new:
+                raise
+            if announce:
+                print(disclosure(cfg, new, e.out_dir, e.extra_dirs))
+            record_consent(cfg, new)
+            approved |= set(new)
+            if announce:
+                print("consult: consent recorded for %s (--yes); starting the round"
+                      % ", ".join(new))
+
+
 def _print_consent_needed(cfg, names, out_dir, extra_dirs=()):
     print("consult: NOT STARTED -- CONSENT NEEDED. No brief was sent, and nothing at all was "
           "sent to the seats named below.")
@@ -3373,17 +3643,9 @@ def make_debate_asker(cfg, out_dir, repo=None, yes=False, resume=False):
             res = {"ok": False, "text": "", "seat": seat,
                    "provider": cfg["seats"][seat].get("provider"), "reason": ""}
             try:
-                for attempt in (1, 2):
-                    try:
-                        _m, rs = run_round(c2, brief, os.path.join(root, label),
-                                           requested=[seat], repo=repo,
-                                           evidence_brief_by="debate")
-                        break
-                    except ConsentNeeded as e:
-                        if yes and attempt == 1:
-                            record_consent(cfg, e.names)
-                            continue
-                        raise
+                _m, rs = _with_yes(cfg, lambda: run_round(
+                    c2, brief, os.path.join(root, label), requested=[seat], repo=repo,
+                    evidence_brief_by="debate"), yes, announce=False)
                 r = next((x for x in rs if x.get("verdict") == V.OK), rs[0] if rs else None)
                 if r is None:
                     res["reason"] = "no seat answered"
@@ -3719,22 +3981,11 @@ def main(argv=None):
         _consent_gate(cfg, [resolve_alias(cfg, s) or s for s in seats
                             if (resolve_alias(cfg, s) or s) in cfg["seats"]], a.out_dir, a)
         try:
-            for _attempt in (1, 2):
-                try:
-                    manifest, _ = run_round(cfg, os.path.abspath(a.brief), a.out_dir,
-                                            requested=seats, repo=a.repo, nonce=a.nonce,
-                                            resume=getattr(a, "resume", False))
-                    break
-                except ConsentNeeded as e:
-                    # --yes approves the seats this round turns out to need (a substitute
-                    # included), says where the brief will go, and starts the round once more.
-                    if getattr(a, "yes", False) and _attempt == 1:
-                        print(disclosure(cfg, e.names, e.out_dir, e.extra_dirs))
-                        record_consent(cfg, e.names)
-                        print("consult: consent recorded for %s (--yes); starting the round"
-                              % ", ".join(e.names))
-                        continue
-                    raise
+            # --yes approves the seats this round turns out to need (each substitute
+            # included), says where the brief will go, and starts the round again.
+            manifest, _ = _with_yes(cfg, lambda: run_round(
+                cfg, os.path.abspath(a.brief), a.out_dir, requested=seats, repo=a.repo,
+                nonce=a.nonce, resume=getattr(a, "resume", False)), getattr(a, "yes", False))
         except ConsentNeeded as e:
             _print_consent_needed(cfg, e.names, e.out_dir, e.extra_dirs)
             return 5
