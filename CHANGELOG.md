@@ -48,6 +48,10 @@
   counts unless it holds only the installer's `bin`; Codex only the trusted folders between the
   project root and the folder (an untrusted project, or settings above the project root, no longer
   stop the seat). The connection test is held to the same guard.
+- Measured (2026-12-19, throwaway folder): without `--restricted`, a project `.claude/settings.json`
+  `env` reached the Claude CLI (its hook saw the values; pointed at a closed port, the call never
+  answered); with `--restricted` the same folder answered in 6 s and no hook ran. This is the
+  positive control behind exempting `--restricted` Claude seats from the guard.
 - Without a TOML reader (Python < 3.11), Codex's own top-level keys (`projects."x".trust_level = ...`)
   no longer make consent ask again.
 
