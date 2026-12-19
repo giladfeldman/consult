@@ -72,10 +72,20 @@ suite on disk is listed here (a test checks that the list is complete):
 - `test_shim_args_stdin_20261219.py` - Windows script shims: stdin reaches a .cmd or .ps1 shim
   byte for byte (inherited, not piped), and an argument a shim would alter (% & ^ | < > quotes or a
   line break through .cmd, a quote through .ps1) is refused before anything starts
+- `test_planfile_one_read_20261219.py` - plan-file recovery reads each candidate once and adopts
+  the text whose token it checked; a plan file without this seat's token never supplies quotes;
+  the session-resume recovery is graded against its own session's first token and challenge
 - `test_drift_forbidden_20261219.py` - `model_drift --probe-next` never contacts a seat a
   `forbidden` rule names
 - `test_model_drift_skip_20261219.py` - `model_drift --scan` honours the configured skip list (a
   file, a whole folder that is not even walked) and refuses a malformed list
+- `test_round_state_20261219.py` - answers staged privately until the run ends, a warning when
+  the state folder sits inside a folder the seats read, `--yes` approving every substitute, the
+  engine applying its own config as a library, consent checked against the environment that is
+  launched, a resume asking for the request (not the seat) again, one read at reconciliation,
+  Ctrl-C waiting for a writer, nothing archived for a round that did not start, each tool's own
+  project-settings discovery (Codex trust and project root, OpenCode up to the drive root) and
+  Codex's top-level own keys without a TOML reader
 - `test_brief_echo_20261218.py` - a refusal word the seat's CLI echoes back from the brief is not a
   refusal, while the CLI's own refusal line still is
 - `test_challenge_engine_20261219.py` - the quote challenge and answer gate of 1.2: no secret-shaped,
@@ -126,5 +136,5 @@ suite on disk is listed here (a test checks that the list is complete):
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 338 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 362 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

@@ -292,9 +292,15 @@ files in seconds, which is the point.
   token"), and only after you approved that model; `probe` and `roster` ask for the same approval.
   `roster --no-probe` sends nothing at all.
 - A project's own tool settings can send a brief somewhere else (an `opencode.json` with its own
-  provider address, or a trusted project's `.codex/config.toml`). Your consent does not cover
-  those files, so a seat whose tool would read one in the reviewed folder (or a folder above it,
-  up to your home folder) is not sent, and its row names the file.
+  provider address, a `.opencode` folder whose agent picks another model, or a trusted project's
+  `.codex/config.toml`). Your consent does not cover those files, so a seat whose tool would read
+  one is not sent, and its row names the file. consult looks where each tool looks: for OpenCode
+  every folder from the reviewed one up to the drive root, your home folder included; for Codex
+  only the trusted folders between the project root (the folder holding `.git`) and the reviewed
+  one. The connection test is held to the same rule.
+- Answers are kept in consult's state folder while the round runs and moved into the round folder
+  when it ends, so a seat still working cannot read another seat's finished answer. The state folder
+  also holds each round's answer key; consult warns when it sits inside a folder the seats are given.
 - Nothing else is sent anywhere. consult has no server and collects nothing.
 - Your consent is asked once per model and stored in consult's state folder (`config` command shows
   where). Round files stay in the folder you name until you delete them.

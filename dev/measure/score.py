@@ -30,7 +30,8 @@ def match(text):
     hits = set()
     lines = []
     for m in REF.finditer(text):
-        a = int(m.group(1)); b = int(m.group(2) or a)
+        a = int(m.group(1))
+        b = int(m.group(2) or a)
         lines.extend(range(a, b + 1))
     low = text.lower()
     for d, spec in KEY.items():

@@ -12,8 +12,8 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
-import consult_config  # noqa: E402
-import model_drift as MD  # noqa: E402
+import consult_config
+import model_drift as MD
 
 OLD = "claude-sonnet-4-5-20250929"
 

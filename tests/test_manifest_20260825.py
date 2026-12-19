@@ -234,8 +234,8 @@ def test_a_seat_that_ran_is_not_rewritten_from_a_corrupted_checkpoint():
         h.write_checkpoint({"sonnet": _seat_row(1, "sonnet", 6952, 182.7)})
         real_ckpt = C.checkpoint_seat
 
-        def corrupt_after(out_dir, idx, res):
-            real_ckpt(out_dir, idx, res)
+        def corrupt_after(out_dir, idx, res, **kw):
+            real_ckpt(out_dir, idx, res, **kw)
             p = os.path.join(out_dir, C.CHECKPOINT)
             data = json.load(io.open(p, encoding="utf-8"))
             data["seats"]["sol"] = _seat_row(2, "sol", 111, 1.1)   # another round's write

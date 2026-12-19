@@ -31,3 +31,5 @@ select = ["E4", "E7", "E9", "F", "B", "BLE", "PLW1510", "RUF100"]
 "scripts/consult.py" = ["E702"]
 # test files: hand-rolled __main__ runners catch everything on purpose and report it
 "tests/*" = ["BLE001", "E702", "E741", "E731", "PLW1510", "B007", "F841", "B904"]
+# seeded-defect fixtures for dev/measure: the defects are the point; a noqa would hint at them
+"dev/measure/fixture*/*" = ["B006", "B008", "E7", "F", "BLE001"]

@@ -48,6 +48,10 @@
   - New verdict `UNVERIFIED_EXIT`: a long answer after a nonzero exit with no challenge planted is no
     longer filed `CRASHED`. A failed exit is judged after the plan file is read, not on stdout alone.
   - A plan file linked into the plans folder from elsewhere is not adopted.
+  - A plan file is read once: the text adopted is the text whose token was checked (it was
+    opened a second time to adopt it, so a file rewritten in between was adopted unchecked).
+    The session-resume recovery is graded against the first brief's token, which is the one its
+    session was given; this is now stated and tested.
   - `ROUND.json`: each seat's `rc` and `challenge_coverage` (`none`, `insufficient`, `full`);
     `read_check` per seat; `brief` names `ROUND-BRIEF.md` in the round folder (it named a scratch copy
     deleted at exit), `brief_source` the original.
@@ -103,6 +107,37 @@
   The launcher matrix (`dev/launcher_matrix.py`) now reads 32 PASS, 10 REFUSED, 0 FAIL.
 - `model_drift --probe-next` applies the config's `forbidden` rules before contacting a seat, like
   every other command that contacts one.
+- **Answers stay private until the run ends.** Each answer (and REFUSAL file) is written to the
+  round's staging folder in the state folder and moved into `--out-dir` when the run ends, however
+  it ends, so a seat still running cannot read a finished peer's answer. A resume publishes what a
+  killed run left staged; a fresh round archives it with the round it belongs to.
+- consult warns when the state folder (which holds each round's answer key) is inside `--repo`,
+  `--out-dir` or a folder the brief names.
+- Consent is checked against the very environment the seat is launched with (built once in
+  `dispatch` and in the connection test, not twice).
+- `--yes` approves every substitute a round turns out to need, not only the first (rounds and
+  debates); a seat still refused after approval stops the round instead of looping.
+- A round that stops for consent or for the read check no longer archives the previous round first.
+- `run_round`, `dispatch` and `probe` apply the config they are given, so a library caller that
+  never loaded the config gets its own environment policy.
+- Resume: a dropped substitute's request is asked again (not the substitute by name, which barred
+  it from standing in); with no explicit request the default roster is kept and the dropped request
+  added; a substitute now asked for by name answers its own request and the one it stood in for is
+  asked again. Reconciliation reads the progress file once. After Ctrl-C the round waits up to 10 s
+  for a seat already writing its answer.
+- Project-settings guard follows each tool's own discovery, measured on this release's tools:
+  OpenCode from the folder up to the drive root, the home folder included, and a `.opencode` folder
+  counts unless it holds only the installer's `bin`; Codex only the trusted folders between the
+  project root and the folder (an untrusted project, or settings above the project root, no longer
+  stop the seat). The connection test is held to the same guard. On Windows a Codex trust entry
+  written with a forward slash or a trailing backslash is not read as trust, because Codex ignores
+  it (measured on codex-cli 0.179.0; letter case does not matter to either).
+- Measured (2026-12-19, throwaway folder): without `--restricted`, a project `.claude/settings.json`
+  `env` reached the Claude CLI (its hook saw the values; pointed at a closed port, the call never
+  answered); with `--restricted` the same folder answered in 6 s and no hook ran. This is the
+  positive control behind exempting `--restricted` Claude seats from the guard.
+- Without a TOML reader (Python < 3.11), Codex's own top-level keys (`projects."x".trust_level = ...`)
+  no longer make consent ask again.
 
 ## 1.1.0 - 2026-12-18
 

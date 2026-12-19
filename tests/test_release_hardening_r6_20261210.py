@@ -44,6 +44,13 @@ def test_a_project_codex_config_stops_a_codex_seat(tmp_path, monkeypatch):
     (tmp_path / "a").mkdir()
     assert _dispatch_in(tmp_path / "a", monkeypatch, "sol", {}), "control: a bare project runs"
     (tmp_path / "b").mkdir()
+    # Codex reads a project's settings only once the project is trusted (measured round 6 and
+    # 2026-12-19), so the project is trusted in a throwaway CODEX_HOME.
+    home = tmp_path / "codexhome"
+    home.mkdir()
+    (home / "config.toml").write_text("[projects.'%s']\ntrust_level = \"trusted\"\n"
+                                      % (tmp_path / "b" / "proj"), encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
     with pytest.raises(C.ProjectConfigRefused):
         _dispatch_in(tmp_path / "b", monkeypatch, "sol", {".codex/config.toml": "x = 1\n"})
 

@@ -15,7 +15,6 @@ Windows only: these are Windows launchers.
 """
 import json
 import os
-import subprocess
 import sys
 
 import pytest

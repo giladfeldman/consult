@@ -15,6 +15,9 @@ _ISO = tempfile.mkdtemp(prefix="consult-test-home-")
 os.environ["CONSULT_STATE"] = os.path.join(_ISO, "state")
 os.environ.pop("CONSULT_CONFIG", None)
 os.environ["XDG_CONFIG_HOME"] = os.path.join(_ISO, "xdg")
+# The project-settings guard reads Codex's trust table from the child's CODEX_HOME; a test must
+# never depend on which folders the real user trusted.
+os.environ["CODEX_HOME"] = os.path.join(_ISO, "codex")
 if os.name == "nt":
     os.environ["APPDATA"] = os.path.join(_ISO, "appdata")
 
@@ -44,5 +47,5 @@ def _consent_granted(request, monkeypatch):
         yield
         return
     import consult
-    monkeypatch.setattr(consult, "consented", lambda cfg, name: True)
+    monkeypatch.setattr(consult, "consented", lambda cfg, name, **kw: True)
     yield

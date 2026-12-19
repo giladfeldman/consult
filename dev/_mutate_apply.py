@@ -75,17 +75,20 @@ MUTATIONS = {
             "        if False:\n            return finish(NONCE_MISSING,")],
     # --- resilience: interruption, retry, suspend (2026-08-22 readiness review) -------
     # U1  answers held in memory until every seat finished -- the original defect
-    "U1": [("                write_seat_result(out_dir, idx + 1, results[idx])\n"
-            "                checkpoint_seat(out_dir, idx + 1, results[idx])",
-            "                pass  # U1")],
+    # Re-anchored 2026-12-19: answers are staged (stage=) and the run block is inside a
+    # try/finally, four spaces deeper. Same guard.
+    "U1": [("                    write_seat_result(out_dir, idx + 1, results[idx], stage=_stage)\n"
+            "                    checkpoint_seat(out_dir, idx + 1, results[idx], stage=_stage)",
+            "                    pass  # U1")],
     # U2  a resume archives the very files it is meant to keep
     # Re-anchored 2026-08-25: clear_round_dir returns (dest, stragglers) now -- a move it
     # could not complete used to be swallowed -- so the caller unpacks a pair. Same guard:
     # a resume must not archive the very seats it is meant to keep.
     # Re-anchored 2026-09-24: the archiver now takes the names the brief protects, read
     # first inside the same branch.
-    "U2": [("    if not resume:\n        with io.open(brief_path",
-            "    if True:\n        with io.open(brief_path")],
+    # Re-anchored 2026-12-19: the archiver runs after the consent check, in its own branch.
+    "U2": [("    if not resume:\n        # A killed earlier run's staged answers",
+            "    if True:\n        # A killed earlier run's staged answers")],
     # U3  a resume grades old seats against a NEW nonce
     "U3": [('        nonce = prev.get("nonce")\n', "        pass  # U3\n"),
            ('    challenges = dict(_secret.get("challenges") or {})', '    challenges = {}')],
@@ -192,7 +195,8 @@ MUTATIONS = {
             '"seat": _r["seat"],')],
     # N3  reconciled against the START-OF-ROUND snapshot instead of the checkpoint on disk,
     #     which is the original defect restated
-    "N3": [("    _fresh = load_checkpoint(out_dir)", "    _fresh = done")],
+    "N3": [('    _fresh = (_fresh_data.get("seats") or {}) if isinstance(_fresh_data, dict) else {}',
+            "    _fresh = done")],
     # N4  a seat that RAN is also overwritten from the checkpoint -- the same defect,
     #     pointed the other way
     "N4": [('        if not _r or not _r.get("resumed"):', "        if not _r:")],
@@ -262,8 +266,8 @@ MUTATIONS = {
     # K3  a seat on the roster is merged a second time
     "K3": [("    in_roster = set(r[\"seat\"] for r in results if r)", "    in_roster = set()")],
     # K4  answered seats are probed again -- a probe can evict them or buy a re-review
-    "K4": [("                                answered=answered,\n",
-            "                                answered=(),\n")],
+    "K4": [("                                answered=answered,\n                                may_contact",
+            "                                answered=(),\n                                may_contact")],
     # K5  a seat asked for by name is taken as another ask's substitute, so an answered seat
     #     is placed twice (`--seats sol,opus` after opus answered for sol)
     "K5": [("            if cand != key and cand in asked_by_name:",
@@ -273,10 +277,10 @@ MUTATIONS = {
     "F1": [("    if not seat.get(\"pwd_from_cwd\"):\n        return env",
             "    if True:\n        return env")],
     # F2  a review run inherits the caller's PWD
-    "F2": [("    env = env_for_cwd(seat, build_env(seat, cfg), cwd)",
-            "    env = build_env(seat, cfg)")],
+    "F2": [("    env = env_for_cwd(seat, env0, cwd, cfg)",
+            "    env = env0")],
     # F3  a probe inherits the caller's PWD
-    "F3": [("        penv = env_for_cwd(seat, env, cwd)", "        penv = env")],
+    "F3": [("        penv = env_for_cwd(seat, env, cwd, cfg)", "        penv = env")],
     # F4  set_env is ignored: opencode refuses to read the brief planted outside the repo
     "F4": [("    for k, v in (seat.get(\"set_env\") or {}).items():",
             "    for k, v in {}.items():")],
@@ -309,7 +313,7 @@ MUTATIONS = {
     # H7  the binding forgets --repo
     "H7": [('"repo": os.path.normcase(os.path.abspath(repo)) if repo else None,', '"repo": None,')],
     # H8  consent is by name again
-    "H8": [('    return rec.get("fingerprint") == consent_fingerprint(seat, cfg)',
+    "H8": [('    return rec.get("fingerprint") == consent_fingerprint(seat, cfg, env)',
             '    return True')],
     # H9  an unapproved seat is probed before consent
     "H9": [('            if may_contact is not None and not may_contact(cand):', '            if False:')],
@@ -381,7 +385,7 @@ MUTATIONS = {
     "P4": [('    if not consented(cfg, name):\n        raise ConsentNeeded([name], [seat], "(not started)")\n    # The nonce goes',
             '    # The nonce goes')],
     # P5  the fingerprint reads no effective destination
-    "P5": [('            "effective": _effective_destination(seat, cfg),\n', '            "effective": None,\n')],
+    "P5": [('            "effective": _effective_destination(seat, cfg, env),\n', '            "effective": None,\n')],
     # P6  "unset" and "the default URL" are different destinations again
     "P6": [('            if v == _DEFAULT_URLS.get(k):\n                continue\n', '')],
     # P7  the round token is short again
@@ -403,7 +407,7 @@ MUTATIONS = {
     # P15 echo is counted by lines, not characters
     "P15": [('    return sum(len(ln) for ln in lines if ln in src) / total', '    return sum(1 for ln in lines if ln in src) / float(len(lines))')],
     # P16 the probe contacts a seat with no consent when called directly
-    "P16": [('    # A probe is contact: the same guard as run_seat, whoever calls it.\n    if not consented(cfg, name):', '    if False:')],
+    "P16": [('    if not consented(cfg, name, env=env):\n        raise ConsentNeeded([name], [seat], "(not started)")', '    if False:\n        raise ConsentNeeded([name], [seat], "(not started)")')],
     # --- the fifth release review, 2026-12-10 (test_release_hardening_r5_20261210.py) -----
     # Q1  stopping one round stops every round (and probes) in the process
     "Q1": [('        if rid is not None and rid in _STOPPED_ROUNDS:\n            return "", "consult: the round was',
@@ -412,9 +416,9 @@ MUTATIONS = {
     "Q2": [('        procs = [p for p, r in _LIVE_PROCS.items() if rid is None or r == rid]',
             '        procs = list(_LIVE_PROCS)')],
     # Q3  a seat stopped by an interrupt still writes its row
-    "Q3": [('                if _rid in _STOPPED_ROUNDS and results[idx].get("verdict") != V.OK:\n                    return\n', '')],
+    "Q3": [('                    if _rid in _STOPPED_ROUNDS and results[idx].get("verdict") != V.OK:\n                        return\n', '')],
     # Q4  dispatch sends without consent
-    "Q4": [('    if not consented(cfg, name):\n        raise ConsentNeeded([name], [seat], "(not sent)")\n', '')],
+    "Q4": [('    if not consented(cfg, name, env=env0):\n        raise ConsentNeeded([name], [seat], "(not sent)")\n', '')],
     # Q5  the fingerprint misses OPENCODE_CONFIG_DIR
     # (the user-config fingerprint of round 8 also reads it, so both are removed)
     "Q5": [('"OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR",', '"OPENCODE_CONFIG",'),
@@ -426,7 +430,7 @@ MUTATIONS = {
     # Q8  pass_env order counts as a new destination
     "Q8": [('"pass_env": sorted(seat.get("pass_env") or []),', '"pass_env": seat.get("pass_env"),')],
     # Q9  an environment that cannot be built matches a consent recorded under the same error
-    "Q9": [('    if "error" in _effective_destination(seat or {}, cfg):\n        return False\n', '')],
+    "Q9": [('    if "error" in _effective_destination(seat or {}, cfg, env):\n        return False\n', '')],
     # Q10 quotes from one file stand for a review of several
     "Q10": [('ch.get("files", 1) >= 2 and ch.get("files_matched", 0) < 2', 'False')],
     # Q11 two planted lines share the prefix the scorer matches on
@@ -464,18 +468,18 @@ MUTATIONS = {
     # G6  one substitute answer counts for two requests
     "G6": [('{r.get("substituted_for") or r["seat"] for r in ok}', '{r["seat"] for r in ok} | {r.get("substituted_for") for r in ok}')],
     # G7  a dropped answer is said to be asked again, and is not
-    "G7": [('            requested = list(requested) + [n for n in _gone if n not in requested]', '            pass')],
+    "G7": [('        if _gone_for:\n            requested = list(', '        if False:\n            requested = list(')],
     # G8  a progress file with no key hash is trusted
     "G8": [('        elif not _was or _was != _hlr', '        elif _was and _was != _hlr')],
     # G9  a progress file taken over mid-round corrects this round
     "G9": [('    if _fresh and _fresh_key != _hl.sha256', '    if False and _fresh_key != _hl.sha256')],
     # G10 a stop discards an answer that had already finished
-    "G10": [(' and results[idx].get("verdict") != V.OK:\n                    return', ':\n                    return')],
+    "G10": [(' and results[idx].get("verdict") != V.OK:\n                        return', ':\n                        return')],
     # ---- round 7 (same file)
     # G11 the single-seat command lets a refused seat escape as a traceback
     "G11": [('        except ProjectConfigRefused as e:\n            print("consult: NOT SENT -- %s %s" % (key, e))\n            return 3\n', '        except ZeroDivisionError:\n            return 3\n')],
     # G12 settings above a linked project are missed
-    "G12": [('    found, d = [], os.path.realpath(cwd)', '    found, d = [], os.path.abspath(cwd)')],
+    "G12": [('    start = os.path.realpath(cwd)', '    start = os.path.abspath(cwd)')],
     # G13 a short line inside the tail of a long one is planted with it
     "G13": [('if any(key in f_ for f_ in seen_full) or', 'if any(key in f_[:V._PREFIX] for f_ in seen_full) or')],
     # G14 a success followed by a failed result is graded as the success
@@ -490,7 +494,7 @@ MUTATIONS = {
     # B3  the proof does not say how many files the quotes covered
     "B3": [('        return "quoted %d of %d planted lines from %d of %d file(s) quoted from" % (\n            ch["matched"], ch["asked"], ch.get("files_matched", 0), ch.get("files", 1))', '        return "quoted %d of %d planted lines" % (ch["matched"], ch["asked"])')],
     # B4  consent ignores the tool's own user config
-    "B4": [('            "user_config": _child_user_config(seat, cfg)}', '            "user_config": {}}')],
+    "B4": [('            "user_config": _child_user_config(seat, cfg, env)}', '            "user_config": {}}')],
     # B5  consent ignores Codex's own config
     "B5": [('    elif tool == "codex":\n        paths', '    elif False:\n        paths')],
     # ---- round 9 (tests/test_release_hardening_r9_20261211.py)
@@ -501,13 +505,13 @@ MUTATIONS = {
     # Y3  OpenCode's {env:...} substitution is not followed
     "Y3": [('            out["env"][ref] = env.get(ref)', '            out["env"][ref] = None')],
     # Y4  consent reads this process's config folder, not the child's
-    "Y4": [('            "user_config": _child_user_config(seat, cfg)}', '            "user_config": user_config_routing(seat)}')],
+    "Y4": [('            "user_config": _child_user_config(seat, cfg, env)}', '            "user_config": user_config_routing(seat)}')],
     # Y5  without a TOML reader, Codex's own bookkeeping asks again
     "Y5": [('        return _codex_routing_text(text)', '        return {"whole_file": text}')],
     # Y6  without a TOML reader, a multi-line string can hide a routing change
     "Y6": [("    if '\"\"\"' in text or \"\'\'\'\" in text:\n        return {\"whole_file\": text}\n    kept", '    kept')],
     # Y7  without a TOML reader, a quoted [header] after an own table stays "own"
-    "Y7": [('            own = (m.group(1) or m.group(2) or m.group(3)) in _CODEX_OWN_TABLES\n        elif ln.lstrip().startswith("["):\n            own = False', '            own = m.group(3) in _CODEX_OWN_TABLES if m.group(3) else own\n        elif False:\n            own = False')],
+    "Y7": [('            own = (m.group(1) or m.group(2) or m.group(3)) in _CODEX_OWN_TABLES\n            root = False\n        elif ln.lstrip().startswith("["):\n            own = False', '            own = m.group(3) in _CODEX_OWN_TABLES if m.group(3) else own\n            root = False\n        elif False:\n            own = False')],
     # ---- v1.1 debate mode (tests/test_debate_20261218.py)
     # L1  a quote that is not in the source is kept
     "L1": [('        return dict(q, status="struck", reason="not found in %s (%s)" % (eid, ev["name"]))', '        return dict(q, status="verified", reason="", found_line=0)')],
@@ -866,6 +870,77 @@ MUTATIONS = {
     # LA9  the drift probe starts codex without the shim launcher
     "LA9": [('        out, err, rc, timed_out = consult.launch_seat(',
              '        out, err, rc, timed_out = consult._run_bash_seat(')],
+    # ---- 1.2 debt batch C: consent, resume, round state, settings guard
+    #      (tests/test_round_state_20261219.py)
+    # RS1 answers are written straight into --out-dir again, where running peers read them
+    "RS1": [("    out_dir = stage or out_dir\n    os.makedirs(out_dir, exist_ok=True)\n    md =",
+             "    out_dir = out_dir\n    os.makedirs(out_dir, exist_ok=True)\n    md =")],
+    # RS2 staged answers are never published when the run ends
+    "RS2": [("        # The run is over, however it ended: its answers become readable now.\n"
+             "        _publish_staged(_stage, out_dir)",
+             "        pass")],
+    # RS3 a resume does not look for answers a killed run left staged
+    "RS3": [("        _publish_staged(_stage, out_dir)      # answers a killed run left staged",
+             "        pass")],
+    # RS4 a killed run's staged answers are published into the NEXT round, not archived
+    "RS4": [("        # A killed earlier run's staged answers belong to the round being archived.\n"
+             "        _publish_staged(_stage, out_dir)\n",
+             "")],
+    # RS5 the answer key's folder inside a folder the seats read goes unsaid
+    "RS5": [("    hit = [d for d in roots if _real_inside(STATE_DIR, d)]", "    hit = []")],
+    # RS6 --yes approves only the first set of seats a round needs
+    "RS6": [("            if not yes or not new:\n                raise",
+             "            if not yes or not new or approved:\n                raise")],
+    # RS7 run_round leaves the helpers on whatever config was active (none, for a library)
+    "RS7": [("    print(F.policy_line())\n    _activate(cfg)\n", "    print(F.policy_line())\n")],
+    # RS8 dispatch's PWD rule reads no policy (both halves: dispatch also activates its cfg)
+    "RS8": [('    stripped = {k.upper() for k in env_policy(cfg)["strip"]} | {',
+             '    stripped = {k.upper() for k in env_policy(None)["strip"]} | {'),
+            ("    _activate(cfg)\n    # ONE ENVIRONMENT, CHECKED AND LAUNCHED", "    # ONE ENVIRONMENT, CHECKED AND LAUNCHED")],
+    # RS9 the probe's PWD rule reads no policy (both halves, as RS8)
+    "RS9": [('    stripped = {k.upper() for k in env_policy(cfg)["strip"]} | {',
+             '    stripped = {k.upper() for k in env_policy(None)["strip"]} | {'),
+            ("    _activate(cfg)\n    # A probe is contact", "    # A probe is contact")],
+    # RS10 dispatch launches with an environment built after the consent check
+    "RS10": [("    env = env_for_cwd(seat, env0, cwd, cfg)",
+              "    env = env_for_cwd(seat, build_env(seat, cfg), cwd, cfg)")],
+    # RS11 dispatch checks consent against an environment of its own, not the one it launches
+    "RS11": [("    if not consented(cfg, name, env=env0):", "    if not consented(cfg, name):")],
+    # RS12 the probe rebuilds its environment after the consent check
+    "RS12": [('    if not consented(cfg, name, env=env):\n        raise ConsentNeeded([name], [seat], "(not started)")\n',
+              '    if not consented(cfg, name, env=env):\n        raise ConsentNeeded([name], [seat], "(not started)")\n    env = build_env(seat, cfg)\n')],
+    # RS13 a dropped substitute is requeued by its own name, not the request it answered
+    "RS13": [('            _for = done[n].get("substituted_for") or n', '            _for = n')],
+    # RS14 with no explicit request, a requeue replaces the default roster instead of adding to it
+    "RS14": [("            requested = list(requested or _default_request(cfg))",
+              "            requested = list(requested or [])")],
+    # RS15 a substitute now asked for by name keeps answering the old request
+    "RS15": [('        if _r.get("verdict") == V.OK and _for and _for != _n and _n in _named_now:',
+              "        if False:")],
+    # RS16 reconciliation reads the key hash in a second read
+    "RS16": [('    _fresh_key = _fresh_data.get("nonce_sha256") if isinstance(_fresh_data, dict) else None',
+              '    _fresh_key = _read_json(os.path.join(out_dir, CHECKPOINT), {}).get("nonce_sha256")')],
+    # RS17 Ctrl-C re-raises without waiting for a worker writing an answer
+    "RS17": [("                        while t.is_alive() and time.monotonic() < _deadline:",
+              "                        while False:")],
+    # RS18 the previous round is archived before consent and the read preflight
+    "RS18": [("    named = set()\n    if not resume:\n        with io.open(brief_path",
+              "    named = set()\n    if not resume:\n        clear_round_dir(out_dir)\n        with io.open(brief_path")],
+    # RS19 Codex settings of an untrusted folder are refused
+    "RS19": [('        if level == "trusted":\n            layers.append(d)', "        if True:\n            layers.append(d)")],
+    # RS20 Codex settings above the project root are refused
+    "RS20": [("    chain = chain[:root + 1]\n", "")],
+    # RS21 OpenCode settings in and above the home folder are missed
+    "RS21": [("        return [os.path.join(d, n) for d in _ancestors(start) for n in names",
+              "        return [os.path.join(d, n) for d in _ancestors(start)[:2] for n in names")],
+    # RS22 a .opencode folder holding only the installed binary is refused
+    "RS22": [('        return any(e != "bin" for e in os.listdir(path))', "        return True")],
+    # RS23 the probe is sent under a settings file above its scratch folder
+    "RS23": [("        _pc = project_config_files(seat, cwd, env)\n        if _pc:\n            shutil",
+              "        _pc = []\n        if _pc:\n            shutil")],
+    # RS24 without a TOML reader, a top-level key of an own table asks again
+    "RS24": [("            if k and (k.group(1) or k.group(2) or k.group(3)) in _CODEX_OWN_TABLES:\n                continue",
+              "            if False:\n                continue")],
 }
 
 

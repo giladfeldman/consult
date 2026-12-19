@@ -588,13 +588,22 @@ def strip_prompt_echo(text, prompt, min_run=40):
 
 
 def find_plan_file(text, started_at, plans_dir=None, nonce=None):
+    """The path of this seat's plan file, or None. `find_plan` also returns the text it read."""
+    return find_plan(text, started_at, plans_dir=plans_dir, nonce=nonce)[0]
+
+
+def find_plan(text, started_at, plans_dir=None, nonce=None):
     """THE PLAN-FILE TRAP. In plan mode a Claude seat often returns a short summary on
     stdout and writes its REAL report to a `<slug>.md` file in Claude Code's plans folder. On 2026-08-16 two of
     four consults did this -- stdout was 3.3 KB and 955 bytes while the actual reports were
     13 KB and 20 KB, and 13 findings sat unread for hours.
 
     Look twice: (1) a path named in the text, (2) any plan file written since the run began.
-    Returns an absolute path or None.
+    Returns `(absolute path, text)` or `(None, None)`.
+
+    EACH CANDIDATE IS READ ONCE, and the text returned is the text that was checked for this
+    seat's token. The caller used to open the chosen file a second time to adopt it, so a file
+    rewritten in between was adopted unchecked (d-c4be0d, 2026-12-19).
     """
     plans_dir = plans_dir or os.path.join(os.path.expanduser("~"), ".claude", "plans")
 
@@ -611,13 +620,21 @@ def find_plan_file(text, started_at, plans_dir=None, nonce=None):
         nonce, and a plan file is only adopted if it carries THAT one.
         (Grok 4.6 §1.1/§3 and Sonnet 5 §2/§4, 2026-08-22.)
         """
-        if not nonce:
-            return True
-        try:
-            with io.open(cand, encoding="utf-8", errors="replace") as fh:
-                return nonce.lower() in fh.read().lower()
-        except OSError:
+        body = _read(cand)
+        if body is None:
             return False
+        return (not nonce) or nonce.lower() in body.lower()
+
+    bodies = {}
+
+    def _read(cand):
+        if cand not in bodies:
+            try:
+                with io.open(cand, encoding="utf-8", errors="replace") as fh:
+                    bodies[cand] = fh.read()
+            except OSError:
+                bodies[cand] = None
+        return bodies[cand]
 
     def _acceptable(cand):
         """BOTH mechanisms must clear the same two bars. Until 2026-08-22 mechanism 1 cleared
@@ -644,12 +661,12 @@ def find_plan_file(text, started_at, plans_dir=None, nonce=None):
     if m:
         cand = os.path.expanduser(m.group(0).replace("\\", "/"))
         if _acceptable(cand):
-            return os.path.abspath(cand)
+            return os.path.abspath(cand), bodies[cand]
 
     # (2) Anything written since the run started. `started_at` makes this specific to THIS
     # run -- without it the newest plan file from an unrelated session would be adopted.
     if not plans_real or not os.path.isdir(plans_real):
-        return None
+        return None, None
     fresh = []
     try:
         for name in os.listdir(plans_real):
@@ -667,9 +684,9 @@ def find_plan_file(text, started_at, plans_dir=None, nonce=None):
             if mt >= started_at and _carries_nonce(p):
                 fresh.append((mt, p))
     except OSError:
-        return None
+        return None, None
     if not fresh:
-        return None
+        return None, None
     # AMBIGUITY IS NOT A RESULT. Two Claude-family seats running in parallel write into the
     # SAME global plans directory, and nothing ties a file to a particular subprocess. Taking
     # the newest would misattribute one seat's report to another -- two "independent" seats
@@ -681,14 +698,12 @@ def find_plan_file(text, started_at, plans_dir=None, nonce=None):
     # (Grok 4.6 §2.6); with the nonce filter that file is no longer a candidate at all. If two
     # of the seat's own files remain, take the longest -- a revision is usually the fuller one,
     # and a wrong pick here is still this seat's own text.
+    # Sized on the text already read, not on the file's size now.
     if len(fresh) > 1:
-        def _size(p):
-            try:
-                return os.path.getsize(p)
-            except OSError:
-                return 0
-        return os.path.abspath(max(fresh, key=lambda t: _size(t[1]))[1])
-    return os.path.abspath(fresh[0][1])
+        pick = max(fresh, key=lambda t: len(bodies[t[1]]))[1]
+    else:
+        pick = fresh[0][1]
+    return os.path.abspath(pick), bodies[pick]
 
 
 ECHO_MAX_RATIO = 0.6          # above this, the answer is mostly the brief handed back
@@ -1099,13 +1114,10 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
     # THE PLAN-FILE RECOVERY, before the length gate: a 955-byte stdout is not EMPTY when the
     # real 20 KB report is on disk. Only for seats whose CLI is known to do this.
     if seat.get("plan_file_trap") or (seat.get("cli") == "claude"):
-        pf = find_plan_file(text, started_at, plans_dir=plans_dir, nonce=nonce)
+        # ONE READ: the text adopted is the text whose token was just checked (d-c4be0d).
+        pf, body = find_plan(text, started_at, plans_dir=plans_dir, nonce=nonce)
         if pf:
-            try:
-                with io.open(pf, encoding="utf-8", errors="replace") as fh:
-                    body = fh.read()
-            except OSError:
-                body = ""
+            body = body or ""
             # ADOPT WHENEVER THE BODY ADDS ANYTHING -- it used to have to WIN A LENGTH CONTEST
             # against stdout (`len(body.strip()) > out["chars"]`), and that guarded nothing.
             # Recovery APPENDS; it never replaces. And `find_plan_file` only returns a file
