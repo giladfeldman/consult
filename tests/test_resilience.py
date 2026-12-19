@@ -350,7 +350,8 @@ def test_the_serial_path_catches_a_dispatcher_exception_like_the_threaded_one():
                   encoding="utf-8").read()
     i = src.index("def run_round("); j = src.index("\ndef ", i + 10)
     body = src[i:j]
-    serial = body[body.index("    else:\n        for i, entry in enumerate(roster):"):]
+    # The run block sits inside a try/finally since 2026-12-19 (answers published at the end).
+    serial = body[body.index("        else:\n            for i, entry in enumerate(roster):"):]
     assert "except Exception" in serial, "the serial path must not raise out of run_round"
 
 
