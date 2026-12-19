@@ -152,6 +152,20 @@ def test_one_substitute_answer_does_not_answer_two_requests(tmp_path, monkeypatc
     assert not m["complete"], "one opus row was credited to sonnet and to opus"
 
 
+
+def test_one_substitute_row_is_counted_for_one_request_in_a_single_run(tmp_path, monkeypatch):
+    """The counting rule itself, without a resume: since 1.2 a resume lets a substitute asked
+    for by name take its own answer back, so the test above no longer reaches it (mutation G6
+    survived). A row that stood in for sonnet answers sonnet, not opus as well."""
+    brief = tmp_path / "b.md"
+    brief.write_text("# brief\n", encoding="utf-8")
+    _stub_probe(monkeypatch)
+    _with_substitute(monkeypatch, "sonnet")
+    monkeypatch.setattr(C, "run_seat", lambda cfg_, name, *a, **k: _row(cfg_, name, V.OK))
+    m, res = C.run_round(_cfg(), str(brief), str(tmp_path / "o"), requested=["sonnet", "opus"])
+    assert [r.get("substituted_for") for r in res] == ["sonnet"], "control: one substitute row"
+    assert not m["complete"] and m["unanswered_requested"] == ["opus"], m.get("unanswered_requested")
+
 # ---------------------------------------------------- what a resume drops, and from whom
 
 def test_a_dropped_answer_is_really_asked_again(tmp_path, monkeypatch):

@@ -33,11 +33,18 @@ reviews code that no longer exists, and anything you fix afterwards is unreviewe
 ## 3. Run it, in the foreground
 
 ```
-python consult.py round --brief <abs path> --out-dir <round dir> --repo <project root> --caller <your model>
+python consult.py round --brief <abs path> --out-dir <round dir> --repo <project root> --caller <your model> --effort <level>
 ```
 
 Add `--seats sonnet,sol` to name seats (aliases such as `codex` or `claude sonnet` resolve), or
 `--tier 3` for two other models. `--quick` is the same as the default (one other model).
+
+`--effort` is required: `low`, `medium`, `high`, `xhigh`, `max` or `default` (the tool's own) for
+every seat, or per seat (`sonnet=xhigh,sol=high`). A substitute runs at the level asked for the seat
+it stands in for. Each seat's line, ROUND.json and the seat's row say the model asked for, the
+level and where it came from; for Codex, the model and level the tool itself reported are read back
+and a mismatch is a warning. Measured 2026-12-19: Claude ignores an unknown level with only a
+warning, so consult checks the level before anything starts.
 
 **Do not run a round detached or in the background.** Measured 2026-08-25 on Windows: launched
 detached, two of three seats died identically (exit 3221225794, 0 characters, empty stderr, both at
@@ -64,7 +71,7 @@ logs elsewhere.
 |---|---|
 | `roster [--tier N] [--no-probe]` | who would run, after a one-line connection test to each candidate (`--no-probe`: none) |
 | `probe --seats a,b` | is each tool signed in and answering |
-| `run --seat s --brief f --out-dir d [--repo r]` | one seat, same checks as a round (a different code path from `round`; do not use it to test a failed round) |
+| `run --seat s --brief f --out-dir d --effort <level> [--repo r]` | one seat, same checks as a round (a different code path from `round`; do not use it to test a failed round) |
 | `health` | the advisory ledger of recent seat outcomes (it only orders fallbacks; it never marks a seat unavailable) |
 | `config` | which config files are in force, and the merged result ([config.md](config.md)) |
 
@@ -72,8 +79,9 @@ Shared flags: `--caller` (also `$CONSULT_CALLER`), `--allow-seat NAME` and `--ye
 after you have seen the disclosure; `--yes` approves every substitute the round turns out to need), `--substitute-auth` (use the fallback when a requested seat is
 not logged in), `--no-reframe`, `--no-brief-check`.
 
-Exit codes: 0 complete, 2 incomplete (fewer providers than asked), 3 precondition failed, 4 login
-needed, 5 consent needed. A precondition failure prints `ROUND NOT STARTED`; it is never a model or
+Exit codes: 0 complete, 2 incomplete (fewer providers than asked), 3 precondition failed (including
+no effort level stated), 4 login needed, 5 consent needed, 6 complete but a file the brief names got
+no planted line, so reading it is unproven (`named_not_checked` in ROUND.json; answers kept). A precondition failure prints `ROUND NOT STARTED`; it is never a model or
 quota problem.
 
 ## Interruptions

@@ -344,7 +344,7 @@ MUTATIONS = {
     # J4  half the quotes pass the ordinary path again
     "J4": [('(ch["matched"] * 2 <= ch["asked"] or (', '(ch["matched"] * 2 < ch["asked"] or (')],
     # J5  an OK no longer says what it rests on
-    "J5": [('    out["proof"] = proof_label(ch, nonce)\n    out["repairable"] = False\n    return out\n\n\ndef proof_label',
+    "J5": [('    out["proof"] = proof_label(ch, nonce, seat)\n    out["repairable"] = False\n    return out\n\n\ndef proof_label',
             '    out["repairable"] = False\n    return out\n\n\ndef proof_label')],
     # J6  an unknown exit status counts as a clean one
     "J6": [('    if returncode != 0:\n', '    if returncode not in (0, None):\n')],
@@ -432,7 +432,7 @@ MUTATIONS = {
     # Q9  an environment that cannot be built matches a consent recorded under the same error
     "Q9": [('    if "error" in _effective_destination(seat or {}, cfg, env):\n        return False\n', '')],
     # Q10 quotes from one file stand for a review of several
-    "Q10": [('ch.get("files", 1) >= 2 and ch.get("files_matched", 0) < 2', 'False')],
+    "Q10": [('ch.get("files_matched", 0) < ch.get("files", 1)', 'False')],
     # Q11 two planted lines share the prefix the scorer matches on
     "Q11": [('                key = full[:V._PREFIX]', '                key = full')],
     # Q12 a re-run seat may get its old lines back at new positions
@@ -941,6 +941,34 @@ MUTATIONS = {
     # RS24 without a TOML reader, a top-level key of an own table asks again
     "RS24": [("            if k and (k.group(1) or k.group(2) or k.group(3)) in _CODEX_OWN_TABLES:\n                continue",
               "            if False:\n                continue")],
+    # ---- 1.2 owner decisions and explicit effort (tests/test_owner_decisions_20261219.py)
+    # OD1 a seat may skip one of three planted files again ("at least two files")
+    "OD1": [('            ch.get("files_matched", 0) < ch.get("files", 1))):',
+             '            ch.get("files", 1) >= 2 and ch.get("files_matched", 0) < 2)):')],
+    # OD2 a stdin seat's token is read as proof the brief was opened
+    "OD2": [('    if nonce and (seat or {}).get("prompt_mode") == "stdin":', "    if False:")],
+    # OD3 three lines for any number of named files
+    "OD3": [("    return min(max(CHALLENGE_COUNT, n), CHALLENGE_MAX)", "    return CHALLENGE_COUNT")],
+    # OD4 run exits 0 with a named file unchecked
+    "OD4": [('"not checked (exit 6; the answer is kept)" % ", ".join(_unchecked))\n            return 6',
+             '"not checked (exit 6; the answer is kept)" % ", ".join(_unchecked))\n            return 0')],
+    # OD5 a round exits 0 with a named file unchecked
+    "OD5": [('        if manifest.get("named_not_checked"):', "        if False:")],
+    # OD6 a preapproved seat runs wherever its name now points
+    "OD6": [("    if preapproved and not isinstance(rec, dict):",
+             "    if preapproved:\n        return True\n    if preapproved and not isinstance(rec, dict):")],
+    # OD7 a seat with no stated effort runs at the tool's default
+    "OD7": [("    miss = missing_effort(cfg, names, cli_spec=spec)", "    miss = []")],
+    # OD8 the stale Codex level list (minimal, no max)
+    "OD8": [('                 "codex": ("low", "medium", "high", "xhigh", "max")}',
+             '                 "codex": ("minimal", "low", "medium", "high", "xhigh")}')],
+    # OD9 a substitute runs at no stated effort
+    "OD9": [('        for k in (name, stands_in_for, "*"):', '        for k in (name, "*"):')],
+    # OD10 Codex reporting another level goes unremarked
+    "OD10": [('            res["effort_warning"] = ("asked for effort %s, the tool reports %s"',
+              '            res["_effort_unsaid"] = ("asked for effort %s, the tool reports %s"')],
+    # OD11 a bare --effort overrides the judge's own level
+    "OD11": [('        if _ov.get(entry["seat"]) or _ov.get(entry.get("substituted_for")):', "        if False:")],
 }
 
 

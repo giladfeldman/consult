@@ -310,7 +310,7 @@ files in seconds, which is the point.
 You do not need this to use the skill through your agent. From inside the `consult` folder:
 
 ```bash
-python scripts/consult.py round --brief brief.md --out-dir rounds/r1 --repo . --caller opus
+python scripts/consult.py round --brief brief.md --out-dir rounds/r1 --repo . --caller opus --effort high
 python scripts/consult.py roster --caller opus         # who would run (a one-line test to each)
 python scripts/consult.py probe --seats sonnet,sol     # is each tool signed in and answering
 python scripts/consult.py config                       # which config files are in force
@@ -318,8 +318,9 @@ python scripts/consult.py debate --frame claims.json --evidence paper.txt --out-
 ```
 
 Exit codes: 0 complete; 2 incomplete (fewer providers answered than asked); 3 not started (a
-precondition, named); 4 not started (a requested model is not signed in); 5 not started (consent
-needed). Other commands exit 0 on success and nonzero otherwise. Details: [SKILL.md](SKILL.md).
+precondition, named, such as no effort level); 4 not started (a requested model is not signed in);
+5 not started (consent needed); 6 complete, but a file the brief names got no planted line, so its
+reading is unproven. Other commands exit 0 on success and nonzero otherwise. Details: [SKILL.md](SKILL.md).
 
 ## Updating and removing
 

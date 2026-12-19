@@ -876,6 +876,27 @@ def challenge_excluded_path(rel):
 # Three quotes per seat, of which more than half must come back (see validate_output). One
 # misquote still passes; a seat that opened one file of three does not.
 CHALLENGE_COUNT = 3
+# ONE LINE PER NAMED FILE, up to this many (owner, 1.2): with three lines for any number of
+# files, a fourth named file was never checked. A brief naming more files than this leaves the
+# rest unchecked, and the round says so (exit 6).
+CHALLENGE_MAX = 8
+
+
+def challenge_count(named):
+    """How many lines to plant: one per named file, at least CHALLENGE_COUNT, at most
+    CHALLENGE_MAX."""
+    n = sum(1 for p_ in (named or []) if os.path.isfile(p_))
+    return min(max(CHALLENGE_COUNT, n), CHALLENGE_MAX)
+
+
+def named_not_checked(named, repo, challenge):
+    """The files the brief names (inside `repo`) that no planted line comes from: reading them
+    is unproven. Sorted repo-relative paths."""
+    if not repo:
+        return []
+    got = {c["file"] for c in (challenge or [])}
+    return sorted({os.path.relpath(p_, repo).replace("\\", "/") for p_ in (named or [])
+                   if os.path.isfile(p_) and _inside(p_, repo)} - got)
 
 
 def build_challenge(repo, rng_seed, count=2, min_len=45, max_len=400, named=None, exclude=(),
@@ -1709,38 +1730,112 @@ def launch_seat(argv, cwd, timeout, env, stdin_text=None):
     return _run_bash_seat(argv, cwd, timeout, env, stdin_text="" if stdin_text is None else stdin_text)
 
 
+# MEASURED 2026-12-19: claude 2.1.348 takes these five and IGNORES any other value with only a
+# warning on stderr (exit 0), so consult must check the level itself; codex-cli 0.179.0 takes the
+# same five for gpt-6.2-sol (gpt-6-luna also takes "none") and refuses anything else loudly. The
+# old Codex list offered "minimal", which both models now refuse, and lacked "max".
 EFFORT_LEVELS = {"claude": ("low", "medium", "high", "xhigh", "max"),
-                 "codex": ("minimal", "low", "medium", "high", "xhigh")}
+                 "codex": ("low", "medium", "high", "xhigh", "max")}
+# "default": the tool's own default, chosen on purpose and recorded as such (no flag is passed).
+EFFORT_DEFAULT = "default"
 # agy (Google Antigravity) removed 2026-11-12: Google's terms forbid third-party tools driving its
 # login (seats.json forbidden.google-cli-login).
 
 
-def effort_argv(seat, name, spec=None, config_effort=None):
+def _effort_spec_map(cfg, spec):
+    """'high' -> {'*': 'high'}; 'sonnet=xhigh,sol=low' -> {'sonnet': 'xhigh', 'sol': 'low'}
+    (aliases resolved). An empty spec is {}."""
+    out = {}
+    for part in (spec or "").replace(" ", "").split(","):
+        if not part:
+            continue
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[(resolve_alias(cfg, k) if cfg else None) or k] = v
+        else:
+            out["*"] = part
+    return out
+
+
+def effort_for(cfg, name, cli_spec=None, stands_in_for=None):
+    """(level, source) for one seat, or (None, None) when nothing states one.
+
+    Sources, first that names the seat wins: `--effort` on the command line, CONSULT_EFFORT, the
+    config's `effort` object. Within each, the seat itself, then the request it stands in for
+    (a substitute runs at the effort asked for), then a bare level that applies to every seat."""
+    conf = cfg.get("effort") if cfg else None
+    if conf is not None and not isinstance(conf, dict):
+        raise ValueError("config 'effort' must be an object like {\"sonnet\": \"high\"}, got %r"
+                         % (conf,))
+    sources = [("--effort", _effort_spec_map(cfg, cli_spec)),
+               ("CONSULT_EFFORT", _effort_spec_map(cfg, os.environ.get("CONSULT_EFFORT", ""))),
+               ("config 'effort'", {k: v for k, v in (conf or {}).items()
+                                    if not str(k).startswith("_")})]
+    for label, levels in sources:
+        for k in (name, stands_in_for, "*"):
+            if k and levels.get(k):
+                return levels[k], label
+    return None, None
+
+
+def missing_effort(cfg, names, cli_spec=None):
+    """The seats in `names` that no source gives an effort level."""
+    return [n for n in names if effort_for(cfg, n, cli_spec=cli_spec)[0] is None]
+
+
+def effort_argv(seat, name, spec=None, config_effort=None, level=None):
     """Reasoning-effort flags for one seat.
 
-    Two sources: the config's `effort` object ({"sonnet": "high"}) as the default, and
-    CONSULT_EFFORT ("sonnet=xhigh,sol=high") for one run, which wins per seat. A seat named in
-    neither keeps its CLI default. An unknown level raises -- a silently ignored effort would
-    report a consult as run at a depth it never had.
+    `level` (from `effort_for`) when the caller resolved it; otherwise the older sources: the
+    config's `effort` object as the default and CONSULT_EFFORT ("sonnet=xhigh,sol=high") for one
+    run, which wins per seat. "default" passes no flag. An unknown level raises -- a silently
+    ignored effort would report a consult as run at a depth it never had (claude ignores one).
     """
-    if config_effort is not None and not isinstance(config_effort, dict):
-        raise ValueError("config 'effort' must be an object like {\"sonnet\": \"high\"}, got %r"
-                         % (config_effort,))
-    levels = {k: v for k, v in (config_effort or {}).items() if not str(k).startswith("_")}
-    source = {k: "config 'effort'" for k in levels}
-    spec = os.environ.get("CONSULT_EFFORT", "") if spec is None else spec
-    for k, v in (p.split("=", 1) for p in spec.replace(" ", "").split(",") if "=" in p):
-        levels[k], source[k] = v, "CONSULT_EFFORT"
-    level = levels.get(name)
-    if not level:
+    source = "the effort setting"
+    if level is None:
+        if config_effort is not None and not isinstance(config_effort, dict):
+            raise ValueError("config 'effort' must be an object like {\"sonnet\": \"high\"}, "
+                             "got %r" % (config_effort,))
+        levels = {k: v for k, v in (config_effort or {}).items() if not str(k).startswith("_")}
+        src = {k: "config 'effort'" for k in levels}
+        spec = os.environ.get("CONSULT_EFFORT", "") if spec is None else spec
+        for k, v in (p.split("=", 1) for p in spec.replace(" ", "").split(",") if "=" in p):
+            levels[k], src[k] = v, "CONSULT_EFFORT"
+        level = levels.get(name)
+        source = src.get(name, source)
+    if not level or level == EFFORT_DEFAULT:
         return []
     cli = seat.get("cli")
     if level not in EFFORT_LEVELS.get(cli, ()):
-        raise ValueError("%s: %r is not an effort level for the %s seat (%s CLI)"
-                         % (source[name], level, name, cli))
+        allowed = EFFORT_LEVELS.get(cli)
+        raise ValueError("%s: %r is not an effort level for the %s seat (%s CLI); %s"
+                         % (source, level, name, cli,
+                            ("use one of %s, or default" % ", ".join(allowed)) if allowed else
+                            "consult cannot set this tool's effort, so use default"))
     if cli == "claude":
         return ["--effort", level]
     return ["-c", "model_reasoning_effort=%s" % level]
+
+
+def seat_model(seat):
+    """The model a seat's argv asks for (`--model` / `-m`), else its `model` field, else None."""
+    argv = list((seat or {}).get("argv") or [])
+    for i, tok in enumerate(argv[:-1]):
+        if tok in ("--model", "-m"):
+            return argv[i + 1]
+    return (seat or {}).get("model")
+
+
+_BANNER = re.compile(r"(?m)^(model|reasoning effort):[ \t]*(\S+)[ \t]*$")
+
+
+def served_by_banner(stderr):
+    """{'model', 'effort'} from Codex's start-up banner on stderr (measured on codex-cli
+    0.179.0: `model: gpt-6.2-sol` and `reasoning effort: low`), {} when there is none."""
+    got = {}
+    for k, v in _BANNER.findall((stderr or "")[:4000]):
+        got.setdefault("model" if k == "model" else "effort", v)
+    return got
 
 
 def place_extra_flags(argv, seat, extras):
@@ -1893,7 +1988,7 @@ def project_config_files(seat, cwd, env=None):
 
 
 def dispatch(cfg, name, prompt, repo=None, timeout=None, extra_argv=None, stdin_text=None,
-             read_dirs=None):
+             read_dirs=None, effort=None):
     """Run one seat with one prompt. Returns a raw result dict (unvalidated). Refuses a seat
     without consent: this is the function that sends the brief, whoever calls it.
 
@@ -1927,8 +2022,10 @@ def dispatch(cfg, name, prompt, repo=None, timeout=None, extra_argv=None, stdin_
         # --restricted still refuses writes to settings, git and tool config. Inserted right
         # after the binary because --add-dir is variadic and would swallow a trailing prompt.
         argv[1:1] = ["--add-dir"] + [os.path.abspath(d) for d in read_dirs]
-    argv = place_extra_flags(argv, seat, list(extra_argv or []) +
-                             effort_argv(seat, name, config_effort=cfg.get("effort")))
+    # `effort`: the level the caller resolved (`effort_for`); None keeps the older lookup.
+    argv = place_extra_flags(argv, seat, list(extra_argv or []) + (
+        effort_argv(seat, name, level=effort) if effort is not None
+        else effort_argv(seat, name, config_effort=cfg.get("effort"))))
     if seat.get("prompt_mode") == "stdin" and stdin_text is not None:
         argv.append("-")                    # codex: read the instructions from stdin
     else:
@@ -1976,7 +2073,8 @@ def challenge_coverage(challenge):
 
 
 def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_dir=None,
-             challenge=None, attempt=1, max_attempts=2, extra_read_dirs=(), redraw=None):
+             challenge=None, attempt=1, max_attempts=2, extra_read_dirs=(), redraw=None,
+             effort=None, effort_source=None):
     """Dispatch + validate + one recovery attempt. Returns the validated result.
 
     `nonce` is the ROUND's key; each attempt derives its own token from it. `redraw(attempt,
@@ -2011,7 +2109,8 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
     strip_against = None if stdin_text else prompt
 
     read_dirs = [work] + list(extra_read_dirs or [])
-    raw = dispatch(cfg, name, prompt, repo=repo, stdin_text=stdin_text, read_dirs=read_dirs)
+    raw = dispatch(cfg, name, prompt, repo=repo, stdin_text=stdin_text, read_dirs=read_dirs,
+                   effort=effort)
     res = V.classify(seat, raw["stdout"], raw["stderr"], raw["rc"], nonce=nonce,
                      timed_out=raw["timed_out"], started_at=raw.get("started_at"),
                      min_chars=cfg.get("min_review_chars", V.MIN_REVIEW_CHARS),
@@ -2038,7 +2137,7 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
         with io.open(planted, encoding="utf-8", errors="replace") as fh:
             brief_text = fh.read()
         raw_r = dispatch(cfg, name, prompt, repo=repo, read_dirs=read_dirs,
-                         extra_argv=["--append-system-prompt", SEAT_ROLE])
+                         extra_argv=["--append-system-prompt", SEAT_ROLE], effort=effort)
         res_r = V.classify(seat, raw_r["stdout"], raw_r["stderr"], raw_r["rc"], nonce=nonce,
                            timed_out=raw_r["timed_out"], started_at=raw_r.get("started_at"),
                            min_chars=cfg.get("min_review_chars", V.MIN_REVIEW_CHARS),
@@ -2065,7 +2164,7 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
                          "tool calls. End with the verification token from the brief on its "
                          "own line.")
         raw2 = dispatch(cfg, name, resume_prompt,
-                        repo=repo, extra_argv=["--resume", res["session_id"]])
+                        repo=repo, extra_argv=["--resume", res["session_id"]], effort=effort)
         res2 = V.classify(seat, raw2["stdout"], raw2["stderr"], raw2["rc"], nonce=nonce,
                           timed_out=raw2["timed_out"], started_at=raw2.get("started_at"),
                           min_chars=cfg.get("min_review_chars", V.MIN_REVIEW_CHARS),
@@ -2096,7 +2195,7 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
                          allow_resume=allow_resume, brief_dir=brief_dir,
                          challenge=fresh, attempt=attempt + 1,
                          max_attempts=max_attempts, extra_read_dirs=extra_read_dirs,
-                         redraw=redraw)
+                         redraw=redraw, effort=effort, effort_source=effort_source)
         if fresh is not challenge:
             again["earlier_challenges"] = [challenge] + list(again.get("earlier_challenges") or [])
         again["attempts"] = attempt + 1
@@ -2115,6 +2214,20 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
         res["served_provider"] = served_provider_for(seat)
     record_health(name, res["verdict"], res["seconds"], res.get("reason", ""),
                   res.get("chars", 0))
+    # WHAT RAN, SAID (owner, 1.2): the model asked for and the effort level, with where the
+    # level came from; Codex's own banner is read back and a mismatch is recorded.
+    if "effort" not in res or not isinstance(res.get("effort"), dict):
+        res["effort"] = {"level": effort or "unstated", "source": effort_source
+                         or ("none: the tool's own default, not chosen" if effort is None
+                             else "caller")}
+    res.setdefault("model", seat_model(seat))
+    _served = served_by_banner(res.get("stderr")) if seat.get("cli") == "codex" else {}
+    if _served:
+        res["served"] = _served
+        if (effort and effort != EFFORT_DEFAULT and _served.get("effort")
+                and _served["effort"] != effort):
+            res["effort_warning"] = ("asked for effort %s, the tool reports %s"
+                                     % (effort, _served["effort"]))
     return res
 
 
@@ -2948,9 +3061,26 @@ def consented(cfg, seat_name, env=None):
     """Has the user agreed that this seat may receive briefs? Preapproved in the user's config,
     or recorded by an earlier `--allow-seat` / `--yes` FOR THE SAME DESTINATION. `env`: the
     child environment the caller will launch with, so the check and the launch see one."""
-    if seat_name in ((cfg.get("consent") or {}).get("preapproved") or []):
-        return True
+    preapproved = seat_name in ((cfg.get("consent") or {}).get("preapproved") or [])
     rec = (_load_consent().get("approved") or {}).get(seat_name)
+    if preapproved and not isinstance(rec, dict):
+        # PINNED ON FIRST USE (owner, 1.2; d-8b390c): a preapproval names a seat, and a name
+        # can be pointed somewhere else later. The first use records what the name meant then;
+        # a changed destination asks again, like any other consent.
+        seat = (cfg.get("seats") or {}).get(seat_name)
+        if "error" in _effective_destination(seat or {}, cfg, env):
+            return False
+        with _FileLock(CONSENT_PATH):
+            data = _load_consent()
+            appr = data.setdefault("approved", {})
+            if not isinstance(appr.get(seat_name), dict):
+                appr[seat_name] = {"provider": (seat or {}).get("provider"),
+                                   "cli": (seat or {}).get("cli"),
+                                   "fingerprint": consent_fingerprint(seat, cfg, env),
+                                   "pinned": "preapproved",
+                                   "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+                _write_json(CONSENT_PATH, data)
+            rec = appr[seat_name]
     if not isinstance(rec, dict):
         return False
     seat = (cfg.get("seats") or {}).get(seat_name)
@@ -3202,6 +3332,8 @@ def checkpoint_seat(out_dir, idx, res, stage=None):
             "exit_warning": res.get("exit_warning"),
             "stream_errors": res.get("stream_errors"),
             "substituted_for": res.get("substituted_for"),
+            "model": res.get("model"), "effort": res.get("effort"), "served": res.get("served"),
+            "effort_warning": res.get("effort_warning"),
             # What a --resume checks before it reuses the answer: the bytes written now.
             "sha256": _file_sha256(os.path.join(stage or out_dir,
                                                 _seat_stem(idx, res["seat"]) + ".md")),
@@ -3642,7 +3774,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                                + [V._norm_quote(x[2]) for x in used.get(_s, []) if len(x) > 2])
         challenges[_s] = (build_challenge(repo, seat_nonce(_seat_key(nonce, _s, generations),
                                                            "challenge:" + _s),
-                                          count=CHALLENGE_COUNT, named=named_paths,
+                                          count=challenge_count(named_paths), named=named_paths,
                                           exclude=_taken, avoid_text=_avoid_all)
                           if repo else [])
     _n = [len(challenges.get(_e["seat"]) or []) for _e in roster]
@@ -3665,6 +3797,13 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
             if _got and _miss:
                 print("consult: WARNING %s gets no quote from %s -- reading %s is not checked"
                       % (_e["seat"], ", ".join(_miss), "it" if len(_miss) == 1 else "them"))
+    # EXIT 6 WHEN A NAMED FILE IS LEFT UNCHECKED for any seat (owner, 1.2; d-af1a95): the round
+    # still runs and keeps every answer, but a caller reading only the exit code learns it.
+    _nnc = sorted({f_ for _e in roster
+                   for f_ in named_not_checked(named_paths, repo, challenges.get(_e["seat"]))})
+    meta["named_not_checked"] = _nnc or None
+    if any(_n):
+        pass
     elif not repo:
         print("consult: NO challenge planted (no --repo) -- the nonce proves the brief "
               "was read, not the code")
@@ -3700,6 +3839,17 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     # A TRANSIENT RETRY IS GIVEN NEW LINES, drawn like the first ones and never one already
     # asked of any seat; the lines it replaces are recorded as used, so a resume never redraws
     # them either.
+    def _effort_kw(entry):
+        """The seat's stated effort (a substitute: the one asked for the request it stands in
+        for); nothing when no source states one, so a library caller keeps the older lookup."""
+        _ov = cfg.get("_effort_override") or {}
+        if _ov.get(entry["seat"]) or _ov.get(entry.get("substituted_for")):
+            return {"effort": _ov.get(entry["seat"]) or _ov[entry["substituted_for"]],
+                    "effort_source": "debate.judge_effort"}
+        lvl, src = effort_for(cfg, entry["seat"], cli_spec=cfg.get("_effort_spec"),
+                              stands_in_for=entry.get("substituted_for"))
+        return {"effort": lvl, "effort_source": src} if lvl else {}
+
     _redraw_lock = __import__("threading").Lock()
 
     def _redraw_for(seat_name):
@@ -3716,7 +3866,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                                      if len(x) > 2])
                 new = build_challenge(repo, seat_nonce(_seat_key(nonce, seat_name, generations),
                                                        "challenge:attempt:%d:%s" % (att, seat_name)),
-                                      count=CHALLENGE_COUNT, named=named_paths, exclude=taken,
+                                      count=challenge_count(named_paths), named=named_paths, exclude=taken,
                                       avoid_text=avoid)
                 if not new:
                     return None
@@ -3756,7 +3906,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                                            _seat_key(nonce, entry["seat"], generations),
                                            repo=repo, challenge=challenges.get(entry["seat"]),
                                            extra_read_dirs=extra_read_dirs,
-                                           redraw=_redraw_for(entry["seat"]))
+                                           redraw=_redraw_for(entry["seat"]),
+                                           **_effort_kw(entry))
                     results[idx]["substituted_for"] = entry.get("substituted_for")
                     # A seat stopped by an interrupt is not a result: writing it would leave a
                     # "not started" row for a --resume to read as an answer that failed.
@@ -3811,7 +3962,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                                           _seat_key(nonce, entry["seat"], generations), repo=repo,
                                           challenge=challenges.get(entry["seat"]),
                                           extra_read_dirs=extra_read_dirs,
-                                          redraw=_redraw_for(entry["seat"]))
+                                          redraw=_redraw_for(entry["seat"]),
+                                          **_effort_kw(entry))
                     results[i]["substituted_for"] = entry.get("substituted_for")
                     write_seat_result(out_dir, i + 1, results[i], stage=_stage)
                     checkpoint_seat(out_dir, i + 1, results[i], stage=_stage)
@@ -3994,6 +4146,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         # Only present when the archiver could not clear something: a reader of ROUND.json
         # alone must be able to learn that this directory holds files from another round.
         "stale_files": [n for n, _e in stale_files] or None,
+        # Files the brief names that no planted line came from: their reading is unproven (exit 6).
+        "named_not_checked": meta.get("named_not_checked"),
         "seats": [{k: r.get(k) for k in
                    ("seat", "provider", "display", "verdict", "reason", "rc", "seconds",
                     "chars", "challenge_coverage", "substituted_for", "recovery_attempted", "plan_file",
@@ -4001,7 +4155,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                     "stderr_warning", "exit_warning", "stream_errors", "proof",
                     "plan_file_warning",
                     "attempts", "first_attempt_verdict", "served_provider", "resumed",
-                    "evidence")}
+                    "evidence", "model", "effort", "served", "effort_warning")}
                   for r in results],
         "probes": meta.get("probes", []),
         "caller": (cfg.get("_caller") or {}).get("key", "unknown"),
@@ -4132,6 +4286,8 @@ def make_debate_asker(cfg, out_dir, repo=None, yes=False, resume=False):
             if effort:
                 c2["effort"] = dict(cfg.get("effort") or {})
                 c2["effort"][seat] = effort
+                # The judge's own level outranks a bare --effort meant for the debaters.
+                c2["_effort_override"] = {seat: effort}
             res = {"ok": False, "text": "", "seat": seat,
                    "provider": cfg["seats"][seat].get("provider"), "reason": ""}
             try:
@@ -4182,6 +4338,11 @@ def _debate_cmd(cfg, a):
                     config_effort={dcfg["judge"]: dcfg["judge_effort"]})
     except (D.FrameError, ValueError) as e:
         print("consult: DEBATE NOT STARTED -- %s" % e)
+        print("consult: no seat was contacted.")
+        return 3
+    _why = _effort_gate(cfg, list(dcfg["debaters"]), getattr(a, "effort", None))
+    if _why:
+        print("consult: DEBATE NOT STARTED -- %s (the judge runs at debate.judge_effort)." % _why)
         print("consult: no seat was contacted.")
         return 3
     os.makedirs(a.out_dir, exist_ok=True)
@@ -4251,6 +4412,44 @@ def _debate_decide_cmd(a):
     return 0
 
 
+def ran_line(row):
+    """'model sonnet, effort high (from --effort)' -- what a seat ran as, in one phrase; Codex's
+    own report is added when it was read back."""
+    eff = row.get("effort") or {}
+    out = "model %s, effort %s" % (row.get("model") or "unknown", eff.get("level") or "unstated")
+    if eff.get("source"):
+        out += " (from %s)" % eff["source"]
+    sv = row.get("served") or {}
+    if sv:
+        out += "; the tool reports model %s, effort %s" % (sv.get("model", "?"), sv.get("effort", "?"))
+    if row.get("effort_warning"):
+        out += "; WARNING %s" % row["effort_warning"]
+    return out
+
+
+EFFORT_HELP = ("reasoning effort for every seat (low, medium, high, xhigh, max, or default for each "
+               "tool's own), or per seat: sonnet=xhigh,sol=high. Required unless CONSULT_EFFORT or "
+               "the config's effort object states one for every seat")
+
+
+def _effort_gate(cfg, names, spec):
+    """None when every seat in `names` has a valid stated effort, else the reason to print.
+    A round never runs at an effort nobody chose (owner, 1.2)."""
+    names = [n for n in names if n in cfg["seats"]]
+    miss = missing_effort(cfg, names, cli_spec=spec)
+    if miss:
+        return ("no effort level stated for %s. Pass --effort <level> (low, medium, high, xhigh, "
+                "max, or default for each tool's own), or per seat --effort %s=<level>; or set "
+                "CONSULT_EFFORT or the config's effort object" % (", ".join(miss), miss[0]))
+    for n in names:
+        lvl, src = effort_for(cfg, n, cli_spec=spec)
+        try:
+            effort_argv(cfg["seats"][n], n, level=lvl)
+        except ValueError as e:
+            return "%s (from %s)" % (e, src)
+    return None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="consult")
     ap.add_argument("--version", action="version", version="consult %s" % __version__)
@@ -4283,6 +4482,7 @@ def main(argv=None):
     consent_args(p)
     p = sub.add_parser("run")
     p.add_argument("--seat", required=True); p.add_argument("--brief", required=True)
+    p.add_argument("--effort", help=EFFORT_HELP)
     p.add_argument("--out-dir", required=True); p.add_argument("--repo")
     p.add_argument("--nonce")
     # Removed in 1.2 (the evidence rule is always on). Still parsed, so that passing it is
@@ -4291,6 +4491,7 @@ def main(argv=None):
     consent_args(p)
     p = sub.add_parser("round")
     p.add_argument("--brief", required=True); p.add_argument("--out-dir", required=True)
+    p.add_argument("--effort", help=EFFORT_HELP)
     p.add_argument("--seats"); p.add_argument("--repo"); p.add_argument("--nonce")
     p.add_argument("--resume", action="store_true",
                    help="continue a round that was interrupted; keeps seats already answered")
@@ -4311,6 +4512,7 @@ def main(argv=None):
                         "stopping the round (default: stop and name the seat)")
     p = sub.add_parser("debate", help="evidence-bound debate between seats, a judge, and a "
                                       "report of what needs a person's decision")
+    p.add_argument("--effort", help=EFFORT_HELP)
     p.add_argument("--frame", required=True,
                    help="JSON: question, optional context, claims [{id, text, options, stakes}]")
     p.add_argument("--evidence", action="append", required=True,
@@ -4341,6 +4543,7 @@ def main(argv=None):
     seats = [s.strip() for s in a.seats.split(",")] if getattr(a, "seats", None) else None
     caller, caller_how = detect_caller(getattr(a, "caller", None))
     cfg["_caller"] = {"key": caller, "how": caller_how}
+    cfg["_effort_spec"] = getattr(a, "effort", None)
     if getattr(a, "tier", None) is not None:
         if seats:
             raise SystemExit("consult: give --seats OR --tier, not both")
@@ -4408,6 +4611,11 @@ def main(argv=None):
         key = resolve_alias(cfg, a.seat)
         if not key:
             sys.exit("consult: unknown seat %r" % a.seat)
+        _why = _effort_gate(cfg, [key], a.effort)
+        if _why:
+            print("consult: NOT STARTED -- %s. Nothing was sent." % _why)
+            return 3
+        _lvl, _src = effort_for(cfg, key, cli_spec=a.effort)
         os.makedirs(a.out_dir, exist_ok=True)
         if _consent_gate(cfg, [key], a.out_dir, a):
             _print_consent_needed(cfg, [key], a.out_dir)
@@ -4428,7 +4636,7 @@ def main(argv=None):
             with io.open(safe_brief, encoding="utf-8", errors="replace") as _bf:
                 _btext = _bf.read()
             challenge = build_challenge(a.repo, seat_nonce(nonce, "challenge:" + key),
-                                        count=CHALLENGE_COUNT,
+                                        count=challenge_count(brief_named_paths(_btext, a.repo)),
                                         named=brief_named_paths(_btext, a.repo),
                                         avoid_text=V._norm_quote(_btext))
             print("consult: planted %d verbatim-quote challenge(s)" % len(challenge)
@@ -4440,7 +4648,7 @@ def main(argv=None):
             # A retry gets lines neither attempt has been shown (see run_round).
             _shown.extend(prev or [])
             new = build_challenge(a.repo, seat_nonce(nonce, "challenge:attempt:%d:%s" % (att, key)),
-                                  count=CHALLENGE_COUNT, named=brief_named_paths(_btext, a.repo),
+                                  count=challenge_count(brief_named_paths(_btext, a.repo)), named=brief_named_paths(_btext, a.repo),
                                   exclude=[(c["file"], c["line"]) for c in _shown],
                                   avoid_text="\n".join([V._norm_quote(_btext)]
                                                        + [V._norm_quote(c["text"]) for c in _shown]))
@@ -4448,7 +4656,7 @@ def main(argv=None):
             return new or None
         try:
             r = run_seat(cfg, key, safe_brief, nonce, repo=a.repo, challenge=challenge,
-                         redraw=_redraw if challenge else None)
+                         redraw=_redraw if challenge else None, effort=_lvl, effort_source=_src)
         except ProjectConfigRefused as e:
             print("consult: NOT SENT -- %s %s" % (key, e))
             return 3
@@ -4458,6 +4666,7 @@ def main(argv=None):
         print("%s %s  %s  %.1fs  %d chars -> %s"
               % ("OK " if r["verdict"] == V.OK else "x  ", key, r["verdict"],
                  r["seconds"], r.get("chars", 0), out))
+        print("   ran: %s" % ran_line(r))
         if r.get("challenge_coverage") == "insufficient":
             print("   WARNING insufficient challenge coverage: one planted quote")
         if r["verdict"] != V.OK:
@@ -4468,7 +4677,15 @@ def main(argv=None):
             _ev = F.analyze(r["text"] or "", a.repo, _named)
             _write_json(os.path.join(a.out_dir, "%s.findings.json" % key), _ev)
             print("   evidence: %s" % F.summary_line(_ev))
-        return 0 if r["verdict"] == V.OK else 1
+        if r["verdict"] != V.OK:
+            return 1
+        _unchecked = named_not_checked(brief_named_paths(_btext, a.repo), a.repo, challenge) \
+            if a.repo else []
+        if _unchecked:
+            print("consult: NOT PROVEN READ -- no line could be planted from %s, so reading it is "
+                  "not checked (exit 6; the answer is kept)" % ", ".join(_unchecked))
+            return 6
+        return 0
 
     if a.cmd == "round":
         cfg["brief_check"] = not getattr(a, "no_brief_check", False)
@@ -4483,6 +4700,11 @@ def main(argv=None):
             print("consult: tier 2 -- caller %s (%s) -> seat %s" % (caller, caller_how, seats[0]))
         for lab in same_model_label(cfg, caller, [resolve_alias(cfg, s) or s for s in seats]):
             print("consult: ! %s" % lab)
+        _why = _effort_gate(cfg, [resolve_alias(cfg, s) or s for s in seats], a.effort)
+        if _why:
+            print("consult: ROUND NOT STARTED -- %s." % _why)
+            print("consult: no seat was dispatched; this is not a model or quota failure.")
+            return 3
         # Consent given on this command line is recorded before the round checks it; the
         # round itself checks again after substitution, when the real destinations are known.
         _consent_gate(cfg, [resolve_alias(cfg, s) or s for s in seats
@@ -4521,6 +4743,7 @@ def main(argv=None):
             print("%s %-12s %-9s %-14s %6.1fs %6d chars%s"
                   % (mark, s["seat"], s["provider"], s["verdict"],
                      s["seconds"] or 0, s["chars"] or 0, sub_))
+            print("     ran: %s" % ran_line(s))
             if s["verdict"] != V.OK:
                 print("     reason: %s" % s["reason"])
             elif (s.get("evidence") or {}).get("summary"):
@@ -4534,7 +4757,13 @@ def main(argv=None):
                   "that could not run is never a skip."
                   % (len(manifest.get("answered_providers", [])),
                      manifest.get("requested_providers", 3)))
-        return 0 if manifest["complete"] else 2
+        if not manifest["complete"]:
+            return 2
+        if manifest.get("named_not_checked"):
+            print("\nNOT PROVEN READ: no line could be planted from %s, so reading it is not "
+                  "checked (exit 6; every answer is kept)" % ", ".join(manifest["named_not_checked"]))
+            return 6
+        return 0
 
     return 0
 

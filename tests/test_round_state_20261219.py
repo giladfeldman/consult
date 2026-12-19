@@ -561,6 +561,13 @@ def test_codex_settings_of_an_untrusted_subfolder_are_not_refused(tmp_path, monk
                                                "outer/proj/sub": "untrusted"}) == ["outer/proj"]
 
 
+def test_codex_trust_above_the_project_root_loads_nothing(tmp_path, monkeypatch):
+    """Measured on codex-cli 0.179.0 (2026-12-19): trusting the folder above the project root
+    loaded neither that folder's settings nor the project's (mutation RS20 survived without
+    this case)."""
+    assert _codex_tree(tmp_path, monkeypatch, {"outer": "trusted"}) == []
+
+
 def test_codex_trust_on_a_subfolder_only_does_not_load_the_root(tmp_path, monkeypatch):
     assert _codex_tree(tmp_path, monkeypatch, {"outer/proj/sub": "trusted"}) == [
         "outer/proj/sub"]

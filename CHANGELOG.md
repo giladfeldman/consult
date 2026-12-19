@@ -2,6 +2,28 @@
 
 ## 1.2.0 - unreleased
 
+- **Effort is explicit.** `round`, `run` and `debate` take `--effort` (`low`, `medium`, `high`,
+  `xhigh`, `max`, or `default` for the tool's own; one level for every seat or `seat=level` pairs).
+  A seat with no stated level from `--effort`, `CONSULT_EFFORT` or the config is not started
+  (exit 3): a model's effort changes what it finds and what it costs, so nothing runs at a level
+  nobody chose. A substitute runs at the level of the request it stands in for; a debate's judge
+  keeps `debate.judge_effort`. Each seat's line, its ROUND.json row and its progress record give
+  the model asked for, the level and its source; Codex's own start-up report (model, reasoning
+  effort) is read back and a mismatch is a warning. Levels measured 2026-12-19: Claude 2.1.348 and
+  Codex 0.179.0 take the same five; Claude ignores any other value with only a warning, so consult
+  checks it first. The Codex list offered `minimal`, which both Codex models now refuse, and lacked
+  `max`.
+- **Proof of reading covers every file.** A correct quote is needed from every file lines were
+  planted from (it was "at least two files", so a seat could skip one of three). One line is planted
+  per file the brief names, up to 8. A file the brief names that gets no planted line (too short,
+  or past the 8) ends the run with **exit 6**: the answers are kept and ROUND.json lists the file
+  under `named_not_checked`. A file whose only planted line is misquoted stays unproven; the retry
+  asks again with new lines.
+- A seat that gets the brief on stdin (Codex) and passes on the token alone is labelled
+  `brief token only, delivered, not read`: the token proves delivery, not reading.
+- A preapproved seat is pinned on first use: what the name pointed at is recorded, and a changed
+  destination asks for consent again.
+
 - **Evidence, not opinion is always on**, for every consult (a review, a design question, a request
   for an opinion) and for debates. `--no-evidence-clause` is refused with the reason, and a config
   `evidence_clause` key is named as removed. Every finding gives evidence or says plainly that it

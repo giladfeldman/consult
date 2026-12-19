@@ -93,6 +93,24 @@ def test_resume_keeps_answered_seats_and_does_not_archive_them():
         "clear_round_dir(out_dir"), "clear_round_dir must be skipped when resuming"
 
 
+def test_a_resume_leaves_every_file_of_the_round_in_place(tmp_path, monkeypatch):
+    import test_release_hardening_r5_20261210 as _R5
+    """A resume archives nothing: the answers it keeps stay where the round left them (mutation
+    U2 survived a source-text pin on the first `if not resume:`; 1.2)."""
+    before = {}
+
+    def snap(out):
+        for f in out.iterdir():
+            if f.is_file():
+                before[f.name] = f.read_bytes()
+    assert _R5._two_passes(tmp_path, monkeypatch, snap) == [], "control: nothing is asked again"
+    assert before, "control: the first run left files"
+    out = tmp_path / "o"
+    for name, data in before.items():
+        assert (out / name).is_file(), "a resume moved %s out of the round folder" % name
+        if name.endswith(".md") and "sonnet" in name:
+            assert (out / name).read_bytes() == data, name
+
 def test_resume_reuses_the_original_nonce_and_challenge():
     """Grading seats from the earlier run against a NEW nonce or a NEW set of quotes would
     refuse every one of them for failing questions this run never asked. A seat that did NOT

@@ -75,6 +75,11 @@ suite on disk is listed here (a test checks that the list is complete):
 - `test_planfile_one_read_20261219.py` - plan-file recovery reads each candidate once and adopts
   the text whose token it checked; a plan file without this seat's token never supplies quotes;
   the session-resume recovery is graded against its own session's first token and challenge
+- `test_owner_decisions_20261219.py` - 1.2 owner decisions: a quote from every planted file, one
+  line per named file, exit 6 for a named file left unchecked, a stdin seat's token labelled
+  delivered-not-read, a preapproved seat pinned on first use, and explicit effort (required, the
+  measured levels, a substitute's inherited level, the judge's own, Codex's banner read back);
+  mutations OD1-OD11
 - `test_drift_forbidden_20261219.py` - `model_drift --probe-next` never contacts a seat a
   `forbidden` rule names
 - `test_model_drift_skip_20261219.py` - `model_drift --scan` honours the configured skip list (a
@@ -136,5 +141,5 @@ suite on disk is listed here (a test checks that the list is complete):
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 362 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 373 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

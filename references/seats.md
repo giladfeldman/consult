@@ -65,6 +65,10 @@ claude --restricted --tools Read,Grep,Glob --disable-slash-commands --print \
 - **Windows token trap.** `claude setup-token` stores `CLAUDE_CODE_OAUTH_TOKEN` at user scope; a
   shell opened before that does not see it and `claude` answers 401. If PowerShell sees the
   variable and your shell does not, restart the shell. It is not an expired token.
+- **Effort.** consult adds `--effort <level>`: `low`, `medium`, `high`, `xhigh` or `max`
+  (claude 2.1.348, measured 2026-12-19). `claude` ignores an unknown level with only a warning
+  and exit 0, so consult checks the level itself before running. The answer does not echo the
+  level back, so ROUND.json records the level consult passed, not one the tool confirmed.
 
 ## OpenAI: the `codex` tool
 
@@ -85,6 +89,10 @@ codex exec --sandbox read-only --skip-git-repo-check -m <model> -   < brief
   as a round, resolves the CLI the way a round does and starts it through the same launcher.
 - Sol and Luna share one account quota, so swapping one for the other changes the model, not the
   wall you hit.
+- **Effort.** consult adds `-c model_reasoning_effort=<level>`: `low`, `medium`, `high`, `xhigh`
+  or `max` (codex-cli 0.179.0, measured 2026-12-19; an unknown level fails with exit 1; the
+  tool's own default is `medium`). Codex prints the model and effort it ran at on stderr;
+  consult records both and warns when they differ from what it asked for.
 - On Windows Codex can garble accented characters when it opens a file and then report every one as
   a finding. Say in the brief that files are UTF-8 and that garbled text is its own decode error.
 
@@ -93,7 +101,8 @@ codex exec --sandbox read-only --skip-git-repo-check -m <model> -   < brief
 The `free` seat runs `opencode run --agent plan` with a free model. It is **named-only**: never in a
 default roster, tier or fallback list. Free models change often and are rate-limited per network.
 OpenCode reads anywhere, and takes its folder from `$PWD`, which consult sets. Its provider is
-"varies", so it earns no independence slot. Measured 2026-10-05; re-probe before relying on it.
+"varies", so it earns no independence slot. Measured 2026-10-05; re-probe before relying on it. consult cannot set its effort, so it takes
+only `default` (for example `--effort high,free=default`).
 
 ## What consult will not drive
 

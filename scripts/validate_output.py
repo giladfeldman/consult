@@ -1037,7 +1037,7 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
         hit_err_ok = _refusal_in(err_own, "stderr")
         if hit_err_ok:
             out["stderr_warning"] = hit_err_ok[1]
-        out["proof"] = proof_label(ch, nonce)
+        out["proof"] = proof_label(ch, nonce, seat)
         out["repairable"] = False
         return out
 
@@ -1297,9 +1297,11 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
     # file of two passed (round 3). Three are planted even from a one-file brief (round 4), so
     # one misquote still passes; two of two are needed only when the files hold two usable
     # lines in all. (2026-12-10.)
-    # AND FROM MORE THAN ONE FILE when the quotes came from more than one (round 5).
+    # AND FROM EVERY FILE THE LINES CAME FROM (owner, 1.2): "at least two files" let a seat skip
+    # one of three files entirely (round 8 Sol #3). A file whose only planted line is misquoted
+    # stays unproven, and a retry asks again with new lines (d-f5c97c, decided strict).
     if ch is not None and ch["asked"] and (ch["matched"] * 2 <= ch["asked"] or (
-            ch.get("files", 1) >= 2 and ch.get("files_matched", 0) < 2)):
+            ch.get("files_matched", 0) < ch.get("files", 1))):
         # A seat that itself says it did not do the review is recorded in its own words:
         # that is the truer reason, and it is what a reader needs to act on.
         _said = declared_coverage(text) if (nonce and nonce.lower() in (text or "").lower()) else None
@@ -1321,12 +1323,12 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
     if declared:
         return declared_finish(declared, "an answer that passed every other check")
 
-    out["proof"] = proof_label(ch, nonce)
+    out["proof"] = proof_label(ch, nonce, seat)
     out["repairable"] = False
     return out
 
 
-def proof_label(ch, nonce):
+def proof_label(ch, nonce, seat=None):
     """What an OK actually rests on, in words a reader of ROUND.json can weigh.
 
     OK never meant "this review is correct". It means the answer passed the gates, and how
@@ -1336,6 +1338,11 @@ def proof_label(ch, nonce):
     if ch and ch.get("asked"):
         return "quoted %d of %d planted lines from %d of %d file(s) quoted from" % (
             ch["matched"], ch["asked"], ch.get("files_matched", 0), ch.get("files", 1))
+    if nonce and (seat or {}).get("prompt_mode") == "stdin":
+        # THE BRIEF ARRIVED ON STDIN, TOKEN INCLUDED, so repeating it proves the brief was
+        # delivered, not that anything was opened (owner, 1.2; d-8a1c1a).
+        return ("brief token only, delivered, not read -- this seat gets the brief on stdin, so "
+                "the token proves delivery; no file quote was planted, so nothing was proven read")
     if nonce:
         return "brief token only -- no file quote was planted, so the code was not proven read"
     return "none -- no token or quote was planted"

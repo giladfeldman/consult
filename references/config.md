@@ -38,7 +38,7 @@ folder: `state/` next to your config file, or the folder named by `CONSULT_STATE
 | `policy.claude_auth` | `"any"` (shipped): any login of the `claude` tool counts. `"subscription"`: only a Claude subscription login counts; an API key, a gateway or a third-party provider makes the seat fail its check. |
 | `env.allow` / `env.strip` | consult passes each tool only a short list of system variables plus the seat's own `pass_env`. `allow` adds names; `strip` removes names even if a seat lists them (use it to keep API keys away from every seat). |
 | `consent.preapproved` | seats you agree may receive briefs without the first-run question. |
-| `effort` | default reasoning effort per seat, e.g. `{"sonnet": "high"}`; the environment variable `CONSULT_EFFORT=sonnet=xhigh,sol=high` overrides it per run. |
+| `effort` | reasoning effort per seat, e.g. `{"sonnet": "high"}` or `{"*": "high"}` for every seat; `CONSULT_EFFORT=sonnet=xhigh,sol=high` overrides it for a run, and `--effort` overrides both. Levels: `low`, `medium`, `high`, `xhigh`, `max` (Claude and Codex, measured 2026-12-19), or `default` for the tool's own. A round, run or debate whose seat has no stated level is not started (exit 3). |
 | `seats` | add a seat or change one (an object per seat, merged key by key). |
 
 ## Example: Claude seats on a subscription only, API keys never passed

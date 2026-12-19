@@ -157,6 +157,17 @@ def test_a_search_never_reads_outside_the_repo(tmp_path):
     assert f2["searches"][0]["status"] == "struck"
 
 
+def test_a_search_outside_the_repo_is_never_run_either_way(tmp_path):
+    """Struck because it was NOT RUN, not because it ran and found its text; and an absence
+    outside the repo is never verified (mutation EV2 survived the test above, whose text is in
+    the outside file, so "found" and "not searched" both read struck)."""
+    f = _one(tmp_path, "1. no secret.\n   Searched: \"SECRET_SENTINEL_TEXT\" in ../outside.py\n")
+    assert f["searches"][0].get("hits") is None, f["searches"][0]
+    g = _one(tmp_path, "1. no absent.\n   Searched: \"TEXT_NOT_IN_ANY_FILE_42\" in ../outside.py\n")
+    assert g["searches"][0]["status"] != "verified", "an absence outside the repo was verified"
+    assert g["label"] != F.SEARCH_VERIFIED, g["label"]
+
+
 def test_every_search_line_must_hold(tmp_path):
     f = _one(tmp_path, "1. two absences.\n   Searched: \"if not xs\" in stats.py\n"
              "   Searched: \"return sum(xs)\" in stats.py\n")
