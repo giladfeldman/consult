@@ -71,17 +71,22 @@ Exit codes: 0 done; 2 done but at least one claim blocked (re-run with `--resume
    `min_quote_chars`, is **struck**: it no longer counts, the other seats are shown that it was
    struck, and it is recorded against that model. A real quote cited at the wrong line is kept, with
    the line corrected. Every calculation is recomputed (plain arithmetic only).
-   **Evidence, not opinion.** Each position is then labelled `evidence` or `OPINION`, by code. It
-   is evidence only with at least one verified quote, `reasoning` of at least 40 characters that
-   names the evidence id (`E1`, ...) of a verified quote, and a `would_change_my_mind` of at least
-   20 characters. Otherwise it is OPINION: kept, shown with the reason, ranked below evidence in
-   every table, and it never counts toward any outcome. Each position also carries a
-   `deterministic_check`: `count` (how often a text occurs in one evidence file; **code counts it**
-   and strikes a wrong count), `command` (recorded for a person to run; **consult never runs a
-   model's command**, which would be a security risk), or `none` with a reason. A missing check is
-   shown as missing in the report.
+   **Evidence, not opinion (always on).** Each position is then classed by code. It is
+   **evidence** only when it rests on something the script verified -- a quote, or a `count` or
+   `search` check -- with `reasoning` of at least 40 characters that names that evidence id (`E1`,
+   ...), and a `would_change_my_mind` of at least 20 characters. A position whose only basis is a
+   `command` is **CHECK-PROPOSED**: shown, never run, and it does not count until someone runs it.
+   Anything else is **OPINION**: `declared` when the position gives `no_evidence: "<why>"` (at least
+   10 characters), `undeclared` (a format gap) when it does not. Opinions are kept, shown with the
+   reason, ranked below evidence in every table, and never count toward any outcome. The
+   `deterministic_check` is one of `count` (how often a text occurs in one evidence file; **code
+   counts it** and strikes a wrong count), `search` (for a claim that something is missing:
+   verified only when the text occurs zero times), `command` (recorded for a person to run;
+   **consult never runs a model's command**, which would be a security risk), or `none` with a
+   reason. A missing check is shown as missing in the report. Policy `debate-v2`; the report's
+   first line names the evidence policy.
 3. **Disagreement map.** A claim is settled when every debater answered validly, all agree, each
-   cites verified evidence, each position is evidence rather than opinion, and none changed its
+   cites verified evidence (a quote, or a count or search the script ran), each position is evidence rather than opinion, and none changed its
    mind without evidence. Each other claim becomes
    one precise question naming each side and its quoted lines.
 4. **Debate, at most `max_rounds` rounds.** Each debater gets a fresh context with the evidence,

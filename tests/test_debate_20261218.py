@@ -197,7 +197,12 @@ def test_independent_agreement_with_verified_evidence_is_consensus_without_a_jud
 
 
 def test_agreement_without_verified_evidence_is_not_consensus(tmp_path, ev):
-    s = {("stage1", x): ans([("C1", "yes", [FAKE])]) for x in ("opus", "sonnet", "sol")}
+    # 1.2: a verified count is evidence too, so the helper's default count is replaced by
+    # `none` here -- this probe is about invented quotes being the only basis.
+    s = {("stage1", x): ans([("C1", "yes", [FAKE])]).replace(
+        '"kind": "count", "evidence": "E1", "text": "Study 2", "expected": 1',
+        '"kind": "none", "reason": "no deterministic check exists for this claim"')
+        for x in ("opus", "sonnet", "sol")}
     s[("judge", "opus")] = ruling()
     rec, stub = run(tmp_path, ev, s, fr=frame("routine"))
     assert rec["claims"]["C1"]["outcome"] == D.DEFERRED
@@ -576,7 +581,8 @@ def _pos(**kw):
 def test_a_position_without_a_verified_quote_is_opinion():
     assert _pos()["evidence_class"] == "evidence", "the control"
     p = _pos(quotes=[dict(FAKE, status="struck")])
-    assert p["evidence_class"] == "opinion" and "no verified quote" in p["opinion_because"]
+    assert p["evidence_class"] == "opinion" and \
+        "no verified quote, count or search" in p["opinion_because"]
 
 
 def test_empty_or_short_reasoning_is_opinion():
@@ -607,7 +613,7 @@ def test_an_opinion_only_position_never_settles_a_claim(tmp_path, ev):
     assert rec["claims"]["C1"]["outcome"] != D.CONSENSUS
     assert "round1" in [c[0] for c in stub.calls]
     rep = (tmp_path / "out" / "REPORT.md").read_text(encoding="utf-8")
-    assert "OPINION: reasoning shorter than" in rep
+    assert "OPINION (undeclared: format gap): reasoning shorter than" in rep
     table = rep.split("| Seat | Model |")[1].split("\n\n")[0]
     assert table.index("OPINION") > table.index("| evidence |"), "opinions rank below evidence"
 

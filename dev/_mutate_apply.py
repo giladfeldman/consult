@@ -512,9 +512,9 @@ MUTATIONS = {
     # L3  a wrong calculation is accepted
     "L3": [('    if abs(got - val) <= tol:', '    if True:')],
     # L4  agreement without verified evidence settles a claim
-    "L4": [('    return all(p.get("counts", False) and verified(p["quotes"]) for p in ps)', '    return all(p.get("counts", False) for p in ps)')],
+    "L4": [('    return all(p.get("counts", False) and (verified(p["quotes"]) or _verified_check(p))\n               for p in ps)', '    return all(p.get("counts", False)\n               for p in ps)')],
     # L5  an unsupported change of mind still counts toward agreement
-    "L5": [('    return all(p.get("counts", False) and verified(p["quotes"]) for p in ps)', '    return all(verified(p["quotes"]) for p in ps)')],
+    "L5": [('    return all(p.get("counts", False) and (verified(p["quotes"]) or _verified_check(p))\n               for p in ps)', '    return all((verified(p["quotes"]) or _verified_check(p))\n               for p in ps)')],
     # L6  a change of mind needs no verified evidence
     "L6": [('        ok = bool(verified(pos.get("changed_by")))', '        ok = True')],
     # L7  the judge resolves "from evidence" without a verified deciding quote
@@ -547,7 +547,7 @@ MUTATIONS = {
     "L20": [('                and all(current[cid][lbl] is not None for lbl in labels))', '                and True)')],
     # ---- v1.1 evidence, not opinion: debate side (tests/test_debate_20261218.py)
     # L21 a position with no verified quote is evidence
-    "L21": [('    if not vids:\n        why.append("no verified quote")', '    if False:\n        why.append("no verified quote")')],
+    "L21": [('        why.append("no verified quote, count or search")', '        pass')],
     # L22 short reasoning is accepted
     "L22": [('    if len(reason) < MIN_REASONING_CHARS:', '    if False:')],
     # L23 reasoning need not cite a verified quote's evidence id
@@ -568,7 +568,7 @@ MUTATIONS = {
     "L30": [('        return {"kind": None, "status": "missing", "reason": "no deterministic_check given"}', '        return {"kind": None, "status": "none", "reason": ""}')],
     # ---- v1.1 evidence, not opinion: per-finding labels (tests/test_findings_evidence_20261218.py)
     # C1  a finding with no quote and no check is not labelled an opinion
-    "C1": [('    label = SUPPORTED if ok_quotes else (REPRODUCIBLE if repro else UNSUPPORTED)', '    label = SUPPORTED if ok_quotes else REPRODUCIBLE')],
+    "C1": [('    elif repro:\n        label = CHECK_PROPOSED', '    elif True:\n        label = CHECK_PROPOSED')],
     # C2  an invented quote is accepted
     "C2": [('            else:\n                rec.update(status="struck", reason="not found in %s"', '            else:\n                rec.update(status="verified", found_line=0, reason="not found in %s"')],
     # C3  a quote shorter than the minimum is checked like any other
@@ -582,9 +582,9 @@ MUTATIONS = {
     # C7  only the first finding is labelled
     "C7": [('    out = [assess_finding(b, files) for b in split_findings(text)]', '    out = [assess_finding(b, files) for b in split_findings(text)[:1]]')],
     # C8  the clause is appended on every call
-    "C8": [('    if "## Evidence, not opinion" in body:\n        return False', '    if False:\n        return False')],
+    "C8": [('    if EVIDENCE_MARKER in body:\n        return False', '    if False:\n        return False')],
     # C9  a round no longer appends the clause to the seats' copy
-    "C9": [('    if cfg.get("evidence_clause", True) and F.ensure_evidence_clause(brief_path):', '    if False:')],
+    "C9": [('    elif F.ensure_evidence_clause(brief_path):', '    elif False:')],
     # C10 a round no longer labels its answers
     "C10": [('        _ev = F.analyze(_r.get("text") or "", repo, _named_for_binding)', '        continue')],
     # ---- findings.py, review round 1 (Sonnet, 2026-12-18)
@@ -605,13 +605,17 @@ MUTATIONS = {
     # C18 any fenced block is a reproduction step
     "C18": [('            if nxt and FENCE.match(nxt[0][0]):\n                return True\n    return False', '            if nxt and FENCE.match(nxt[0][0]):\n                return True\n    return any(inf for _l, inf in lines)')],
     # C19 a leading dot is stripped from a path (.github -> github)
-    "C19": [('        while rel.startswith("./"):\n            rel = rel[2:]', '        rel = rel.lstrip("./")')],
+    "C19": [('        while rel.startswith("./"):\n            rel = rel[2:]\n        if self.repo:\n', '        rel = rel.lstrip("./")\n        if self.repo:\n')],
     # C20 a file:line inside a quote counts as a citation
     "C20": [('                    for m in FILE_LINE.finditer(prose_txt)] +', '                    for m in FILE_LINE.finditer(block)] +')],
     # C24 only the first citation of a finding is used to judge "near"
     "C24": [('        if _near(h, cited):\n            return rel, h, False', '        if False:\n            return rel, h, False')],
     # C26 a bare `:N` reference is dropped instead of meaning the last named file
     "C26": [('        rel = rel or last', '        rel = rel')],
+    # C28 a brief that merely contains the heading text skips the clause again
+    "C28": [('    if EVIDENCE_MARKER in body:', '    if "## Evidence, not opinion" in body:')],
+    # C29 ROUND.json no longer records whether the evidence clause was on and who set it
+    "C29": [('        "evidence_policy": _ev_policy,\n', '')],
     # C25 a cited range is read as its first line only
     "C25": [('        hi = int(b) if b and int(b) >= lo else lo', '        hi = lo')],
     # C21 the summary hides findings with an invented quote
@@ -631,7 +635,7 @@ MUTATIONS = {
     # L35 a position whose own code-checked count or calculation was struck is still evidence
     "L35": [('    if (pos.get("deterministic_check") or {}).get("status") == "struck":\n        why.append("its deterministic check was struck by code")', '    if False:\n        why.append("its deterministic check was struck by code")')],
     # L36 a malformed evidence id in a deterministic check crashes the debate
-    "L36": [('        ev = ev_by_id.get(eid) if isinstance(eid, str) else None', '        ev = ev_by_id.get(eid)')],
+    "L36": [('        ev = ev_by_id.get(eid) if isinstance(eid, str) else None\n        lit = dc.get("text")\n        if ev is None or not isinstance(lit, str) or len(norm(lit)) < 3:\n            return dict(dc, status="struck", reason="count needs', '        ev = ev_by_id.get(eid)\n        lit = dc.get("text")\n        if ev is None or not isinstance(lit, str) or len(norm(lit)) < 3:\n            return dict(dc, status="struck", reason="count needs')],
     # L37 a stage-1 struck quote is booked against the final (substitute) seat
     "L37": [('                        ledger.append({"at": _now(), "run_id": run_id, "seat": who,', '                        ledger.append({"at": _now(), "run_id": run_id, "seat": label_seat[lbl],')],
     # L38 a damaged decisions file is silently replaced
@@ -639,9 +643,53 @@ MUTATIONS = {
     # L39 an unavailable guard is reported as a refusal
     "L39": [('                    elif not g.get("ok") or g_prov == judge_provider:', '                    elif False:')],
     # L40 a position with no labels counts by default
-    "L40": [('    return all(p.get("counts", False) and verified(p["quotes"]) for p in ps)', '    return all(p.get("counts", True) and verified(p["quotes"]) for p in ps)')],
+    "L40": [('    return all(p.get("counts", False) and (verified(p["quotes"]) or _verified_check(p))\n               for p in ps)', '    return all(p.get("counts", True) and (verified(p["quotes"]) or _verified_check(p))\n               for p in ps)')],
     # C27 a resumed seat is analysed from an empty text and its findings file overwritten
     "C27": [('        if _r.get("resumed"):\n            # A kept answer', '        if False:\n            # A kept answer')],
+    # ---- v1.2 evidence rule always on (tests/test_evidence_rule_v2_20261219.py)
+    # EV1  a search that found its text still verifies the absence
+    "EV1": [('    if rec["hits"]:\n        return dict(rec, status="struck"', '    if False:\n        return dict(rec, status="struck"')],
+    # EV2  a search reads files outside the repo
+    "EV2": [('            if (p == self.repo or p.startswith(self.repo + os.sep)) and os.path.exists(p):', '            if os.path.exists(p):')],
+    # EV3  one verified search of several is enough
+    "EV3": [('    search_ok = bool(searches) and all(x["status"] == "verified" for x in searches)', '    search_ok = bool(searches) and any(x["status"] == "verified" for x in searches)')],
+    # EV4  an empty "No evidence available:" counts as a declaration
+    "EV4": [('            if len(val) >= MIN_DECLARATION and not NO_STEP.match(val):', '            if val:')],
+    # EV5  an undeclared opinion is not flagged as a format gap
+    "EV5": [('    if opinion == "undeclared":\n        flags.append("format_gap")', '    if False:\n        flags.append("format_gap")')],
+    # EV6  the removed --no-evidence-clause is silently accepted
+    "EV6": [('    if getattr(a, "no_evidence_clause", False):\n        # (A config', '    if False:\n        # (A config')],
+    # EV7  a config "evidence_clause" key is reported as a mere typo
+    "EV7": [('        if "evidence_clause" in unknown:', '        if False:')],
+    # EV8  ROUND.json loses the evidence policy (same edit as C29, run against the v2 suite)
+    "EV8": [('        "evidence_policy": _ev_policy,\n', '')],
+    # EV9  the report no longer opens with the policy line
+    "EV9": [('    # The report\'s first line: which evidence rule labels this round (always on since 1.2).\n    print(F.policy_line())\n', '')],
+    # EV10 a config key can skip the clause (the debate marker read from the config)
+    "EV10": [('    if evidence_brief_by == "debate":', '    if evidence_brief_by == "debate" or cfg.get("_evidence_brief_by") == "debate":')],
+    # EV11 a search is matched raw, not normalised like a quote
+    "EV11": [('    needle = D.norm(m.group(2))', '    needle = m.group(2)')],
+    # EV12 findings.json loses the policy
+    "EV12": [('    return {"policy": dict(EVIDENCE_POLICY), "findings": out,', '    return {"findings": out,')],
+    # EV13 a declaration outranks a verified quote
+    "EV13": [('    if ok_quotes:\n        label = QUOTE_VERIFIED', '    if ok_quotes and not decl:\n        label = QUOTE_VERIFIED')],
+    # ---- v1.2 evidence rule in debates (tests/test_debate_evidence_v2_20261219.py)
+    # DV1  a search that found its text verifies the absence
+    "DV1": [('        if got == 0:\n            return dict(dc, status="verified", reason="", counted=0)', '        if True:\n            return dict(dc, status="verified", reason="", counted=0)')],
+    # DV2  a proposed command alone is not CHECK-PROPOSED
+    "DV2": [('        if dc.get("status") == "proposed":\n            pos["evidence_class"] = "check-proposed"', '        if False:\n            pos["evidence_class"] = "check-proposed"')],
+    # DV3  an empty or n/a declaration counts as declared
+    "DV3": [('    if len(decl) < MIN_DECLARATION_CHARS or decl.lower() in ("n/a", "none", "-"):\n        decl = ""', '    if False:\n        decl = ""')],
+    # DV4  a claim never settles on a verified count or search
+    "DV4": [('    return all(p.get("counts", False) and (verified(p["quotes"]) or _verified_check(p))', '    return all(p.get("counts", False) and (verified(p["quotes"]))')],
+    # DV5  a verified count or search is not evidence
+    "DV5": [('    if vc:\n        vids.add(vc.get("evidence"))', '    if False:\n        vids.add(vc.get("evidence"))')],
+    # DV6  the debate report no longer opens with the evidence policy
+    "DV6": [('    out = [F.policy_line(), "", "# consult debate report", "",', '    out = ["# consult debate report", "",')],
+    # DV7  every opinion is reported as undeclared
+    "DV7": [('"declared" if (decl and not vids) else "undeclared"', '"undeclared"')],
+    # DV8  the answer's no_evidence is never read
+    "DV8": [(',\n               "no_evidence": r.get("no_evidence")}', '}')],
     # ---- v1.1 brief echoed to stderr (tests/test_brief_echo_20261218.py)
     # I1  refusal patterns read the echoed brief again
     "I1": [('    err_own = strip_brief_echo(stderr, source_text, prompt)', '    err_own = stderr')],

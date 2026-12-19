@@ -21,7 +21,9 @@ time: a 4-line `stats.py` whose `sample_sd` divides by `n` instead of `n - 1`.
 | 2026-12-10 | 1.0.0 | Debian 12 (Docker) | OpenCode 2.4.2 | PASS | not run | not run | not run | The free model answered "Free usage limit reached" from the container. |
 | 2026-12-10 | 1.0.0 | Debian 12 (Docker) | test suite | | | | | 451 passed, 22 skipped (Windows-only), 0 failed; the POSIX-only tests (process group, case-sensitive variable names) ran and passed. |
 | 2026-12-18 | 1.1.0 | (no new cell) | any | carried over | | | | `install.sh`, `install.ps1` are byte-identical to 1.0.0 (`git diff v1.0.0 -- install.sh install.ps1` is empty); 1.1.0 adds files the installer copies as a folder. The 1.0.0 cells above were not re-run. |
-| | 1.0.0 | Windows 11, fresh standard account | any | not run | | | | | 
+| 2026-12-19 | 1.2.0 (pre-release tree) | Windows 11, Windows PowerShell 5.1, throwaway home folder named `Zoë Müller 张`, source path with a space | Claude Code and Codex targets | PASS | tool-level PASS | not run | not run | Install and re-run both exit 0 ("already up to date" on the re-run); both installed copies print `consult 1.1.1` and refuse to contact any model until consent is given (`roster` exits 5, "CONSENT NEEDED", nothing sent). The agent questions were not asked: a throwaway home folder has no signed-in agent, and signing one in opens a browser login. |
+| 2026-12-19 | 1.2.0 (pre-release tree) | Debian 12 (Docker) | any | not run | | | | | Docker's engine on the test machine did not answer (`docker info` timed out after 40 s), so the container cell could not be started. |
+| | any | Windows 11, fresh standard account | any | not run | | | | | Needs a new Windows user account (administrator rights and the owner's approval). |
 | | any | macOS | any | not tested | | | | |
 
 On Windows 11 (the development machine, Windows PowerShell 5.1), the full test suite passed: 483 passed and 2 skipped (also on Python 3.9.25), the skipped tests being POSIX-only. That is not a clean-install cell.

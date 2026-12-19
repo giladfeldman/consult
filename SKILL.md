@@ -53,10 +53,14 @@ provider are "a second model", never "independent vendors".
 5. **Report what each seat found, including nothing, and every seat that could not run** (its reason
    is in `ROUND.json` and in a `.REFUSAL.txt` file). Every finding is a claim to check against the
    code, not a fact.
-6. **Evidence, not opinion.** consult labels each finding by script (`<out-dir>/NN-<seat>.findings.json`):
-   `SUPPORTED` (a quote matched the file), `REPRODUCIBLE` (a `Check:` step; consult never runs it:
-   run it yourself before relying on it) or `UNSUPPORTED` (opinion). Report each finding with its
-   label; never present an UNSUPPORTED finding as established, and never drop one either.
+6. **Evidence, not opinion (always on, every consult).** consult labels each finding by script
+   (`<out-dir>/NN-<seat>.findings.json`): `QUOTE-VERIFIED` (a quote matched the file),
+   `SEARCH-VERIFIED` (a `Searched:` line found nothing: an absence confirmed), `CHECK-PROPOSED` (a
+   `Check:` step; consult never runs it: run it yourself before relying on it) or `OPINION`
+   (`declared` with the model's reason, or `undeclared`, a format gap). Report each finding with
+   its label; never present an OPINION or an unrun check as established, and never drop one
+   either. There is no off switch: when you want an opinion, ask for it; the answer will say
+   plainly that it is one.
 
 Other commands: `roster` (who would run; sends each candidate a one-line connection test, or
 nothing with `--no-probe`), `probe --seats a,b` (is each

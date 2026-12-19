@@ -17,6 +17,8 @@ These tests were watched failing against the pre-fix walk-based sampler.
 import io
 import os
 import subprocess
+import pytest
+import time
 import sys
 import tempfile
 
@@ -35,8 +37,22 @@ def check(name, ok, detail=""):
 
 
 def _git(repo, *args):
-    subprocess.run(["git", "-C", repo] + list(args),
-                   capture_output=True, check=False)
+    """Fail the fixture loudly when git fails (d-e5193a). It used to ignore the exit code, so a
+    git call that failed under load left a half-built repo and the TEST failed on a symptom."""
+    last = None
+    for _attempt in range(3):          # a transient lock under load clears on a retry
+        last = subprocess.run(["git", "-C", repo] + list(args),
+                              capture_output=True, text=True, check=False)
+        if last.returncode == 0:
+            return last
+        time.sleep(0.5)
+    raise RuntimeError("fixture git %s failed (exit %s): %s"
+                       % (" ".join(args), last.returncode, (last.stderr or "").strip()[:300]))
+
+
+def test_a_failing_git_call_fails_the_fixture_loudly(tmp_path):
+    with pytest.raises(RuntimeError, match="fixture git"):
+        _git(str(tmp_path / "not-a-repo"), "commit", "-q", "-m", "x")
 
 
 def _make_repo(tmp):

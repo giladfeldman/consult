@@ -99,6 +99,11 @@ def load(environ=None, shipped=SHIPPED):
         if not isinstance(over, dict):
             raise ConfigError("%s must hold a JSON object" % path)
         unknown = sorted(k for k in over if k not in KNOWN_KEYS and not k.startswith("_"))
+        if "evidence_clause" in unknown:
+            raise ConfigError("%s: \"evidence_clause\" cannot be set: the evidence rule is always on "
+                              "for every consult (removed as a setting in 1.2). Each finding gives "
+                              "evidence or says 'No evidence available: <why>' and is flagged "
+                              "OPINION. Remove the key." % path)
         if unknown:
             raise ConfigError("%s: unknown setting(s) %s (known: %s)"
                               % (path, ", ".join(unknown), ", ".join(sorted(KNOWN_KEYS))))

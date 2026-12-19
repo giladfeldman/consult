@@ -141,26 +141,37 @@ Do not write the verification token yourself; consult adds it to each seat's cop
 
 ## Evidence, not opinion: how each finding is labelled
 
-consult appends an "Evidence, not opinion" clause to every seat's copy of the brief (turn it off
-with `--no-evidence-clause`), and then labels every numbered finding **by script, not by a model**:
+consult appends an "Evidence, not opinion" clause to every seat's copy of the brief and labels
+every numbered finding **by script, not by a model**. It is always on, for every kind of consult
+(owner's rule, 2026-12-19): `--no-evidence-clause` and a config `evidence_clause` key are refused
+with the reason. Asking for an opinion is fine; the answer then says plainly that it is one.
 
 | Label | What the script found |
 |---|---|
-| `SUPPORTED` | at least one `> ` quote that matches the cited file (same normalised exact match as debate mode, within 3 lines of the cited line) |
-| `REPRODUCIBLE` | no verified quote, but a `Check:` / `Reproduce:` / `Test:` line with a real step (or a bare `Check:` followed by a fenced block; `none` or `n/a` is not a step). consult **never runs it**: running a model's command is a security risk. You or your agent run it |
-| `UNSUPPORTED` | neither: an opinion. Kept and shown, never dropped |
+| `QUOTE-VERIFIED` | at least one `> ` quote that matches the cited file (same normalised exact match as debate mode; a hit more than 3 lines from the cited line is flagged `quote_far_from_cited_line`) |
+| `SEARCH-VERIFIED` | for a finding about something **missing**: every `Searched: "<exact text>" in <file or folder>` line was run by the script over text files inside `--repo` (or files the brief names) and found nothing. A search that finds its text is struck (`search_found_hits`); a path outside the repository is never searched |
+| `CHECK-PROPOSED` | no verified quote or search, but a `Check:` / `Reproduce:` / `Test:` line with a real step (or a bare `Check:` followed by a fenced block; `none` or `n/a` is not a step). consult **never runs it**: running a model's command is a security risk. You or your agent run it |
+| `OPINION (declared)` | none of these, and the finding says `No evidence available: <why>` (at least 10 characters) |
+| `OPINION (undeclared)` | none of these and no statement: flagged `format_gap` |
 
-Flags on any finding: `struck_quote` (a `> ` quote not found in the cited file; the finding can still be SUPPORTED by another quote, and the round line counts these), `quote_far_from_cited_line`, `no_reasoning`
-(no `Why:` of 40+ characters and little prose), `no_falsifier` (no `Wrong if:`). The labels go to
-`NN-seat.findings.json` and to each seat's `evidence` row in `ROUND.json`. They never change a
-seat's verdict.
+Opinions are kept and shown, never dropped. Flags on any finding: `struck_quote` (a `> ` quote not
+found in the cited file; the finding can still be QUOTE-VERIFIED by another quote, and the round
+line counts these), `search_found_hits`, `search_struck` (malformed, too short, or a path that does
+not resolve), `quote_far_from_cited_line`, `no_reasoning` (no `Why:` of 40+ characters and little
+prose), `no_falsifier` (no `Wrong if:`), `format_gap`. The labels go to `NN-seat.findings.json`
+(with the policy) and to each seat's `evidence` row in `ROUND.json`; `ROUND.json` also carries
+`evidence_policy` (its name, version, rules, and whether the clause was appended). They never
+change a seat's verdict.
 
-Text inside a fenced block is neither checked nor counted: put quotes on `> ` lines. Numbered items (`1.`, `### 1.`) are findings; without any, top-level bullets are.
+Text inside a fenced block is neither checked nor counted: put quotes on `> ` lines and searches on
+their own `Searched:` line. Numbered items (`1.`, `### 1.`) are findings; without any, top-level
+bullets are.
 
 Limits, stated plainly: the match is exact after normalising case, spacing and typographic quotes,
 so a paraphrase does not count; a quote only shows the line exists, not that the reasoning about it
-is right; and a real insight the model did not quote is labelled `UNSUPPORTED`. Read those too:
-the label says what can be checked, not what is true.
+is right; a search that finds nothing shows that exact text is absent, not that nothing equivalent
+is there; and a real insight the model did not back is labelled OPINION. Read those too: the label
+says what was checked, not what is true.
 
 ## After the answers come back
 

@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.2.0 - unreleased
+
+- **Evidence, not opinion is always on**, for every consult (a review, a design question, a request
+  for an opinion) and for debates. `--no-evidence-clause` is refused with the reason, and a config
+  `evidence_clause` key is named as removed. Every finding gives evidence or says plainly that it
+  has none.
+- Labels say what was checked: `SUPPORTED` is now `QUOTE-VERIFIED`, `REPRODUCIBLE` is now
+  `CHECK-PROPOSED` (never run by consult), `UNSUPPORTED` is now `OPINION`, split into `declared`
+  (the finding says `No evidence available: <why>`) and `undeclared` (a format gap).
+- New `SEARCH-VERIFIED`: a finding about something missing writes `Searched: "<text>" in <file or
+  folder>`; the script runs the search over files inside the repository only, and the absence is
+  confirmed when it finds nothing. A search that finds its text is struck.
+- Debate positions follow the same rule (policy `debate-v2`): a verified `count` or the new `search`
+  check is evidence like a verified quote; a position resting only on a proposed command is
+  `CHECK-PROPOSED` and does not count until someone runs it; `no_evidence` declares an opinion.
+- The evidence policy (name, version, rules) is recorded in `ROUND.json`, in every
+  `findings.json` and on the first line of every report, so an old round can be read correctly.
+- The clause is recognised by a marker, not by its heading: a brief that merely contains the words
+  "Evidence, not opinion" no longer silently goes without the clause.
+- Tests: the timeout and process-tree tests no longer fail on a slow machine (a child that has not
+  started yet is retried, not read as a failed kill); the git fixture of the tracked-files test fails
+  loudly when a git call fails, instead of carrying on with a broken repository.
+- `dev/live_kill_check.ps1`: a live, headless check on Windows that a seat that runs past its time
+  limit is stopped together with every process it started.
+- Install matrix updated for this release (`tests/matrix/results.md`).
+
 ## 1.1.0 - 2026-12-18
 
 - Debate labels hardened after a cross-model review: two debaters answered by the same seat (a substitute) are never labelled consensus; an unsupported change of mind stays flagged when held in a later round; a position whose own count or calculation was struck by code is opinion; a malformed deterministic check is struck instead of aborting the debate; a damaged `decisions.json` is refused, not overwritten; a guard that never answered is not reported as a refusal; `--resume` no longer overwrites a kept seat's findings with an empty label.

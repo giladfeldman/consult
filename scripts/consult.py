@@ -46,7 +46,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import consult_config as CFGMOD  # noqa: E402
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 SEATS_PATH = CFGMOD.SHIPPED
 STATE_DIR = CFGMOD.state_dir()
 HEALTH_PATH = os.path.join(STATE_DIR, "seat-health.json")
@@ -2775,7 +2775,12 @@ def load_checkpoint(out_dir, binding=None):
 # --------------------------------------------------------------------------------- round
 
 def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
-              resume=False):
+              resume=False, evidence_brief_by=None):
+    """One ordinary round. `evidence_brief_by="debate"`: the brief is a debate stage brief that states the
+    evidence rule for positions itself, so the round clause is not added again. An argument, not
+    a config key: a config file must never be able to skip the clause."""
+    # The report's first line: which evidence rule labels this round (always on since 1.2).
+    print(F.policy_line())
     _rid = uuid.uuid4().hex
     os.makedirs(out_dir, exist_ok=True)
     original_brief = os.path.abspath(brief_path)
@@ -2868,11 +2873,20 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         print("consult: the brief asks for a design but not for an attack on its own framing "
               "-- appended the REFRAME clause to the seats' copy (--no-reframe skips)")
 
-    # EVIDENCE, NOT OPINION (owner, 2026-12-18): every finding is asked to carry a verified quote,
-    # a reproduction step, or to be labelled an opinion. findings.py labels each answer by code.
-    if cfg.get("evidence_clause", True) and F.ensure_evidence_clause(brief_path):
-        print("consult: appended the evidence-not-opinion clause to the seats' copy "
-              "(each finding: path:line, a verbatim '> ' quote, Why:, Wrong if:, Check:)")
+    # EVIDENCE, NOT OPINION -- ALWAYS ON (owner, 2026-12-19: "keep that on at all times for any
+    # kind of consult"). Every finding gives a verified quote, a search the script runs, or a
+    # check step, or says it has no evidence; findings.py labels each answer by code. There is
+    # no off switch. A debate's own brief states the same rule for positions, so its seats'
+    # copies are not given the round clause a second time; the policy is the same.
+    if evidence_brief_by == "debate":
+        _ev_clause = "stated by the debate brief"
+    elif F.ensure_evidence_clause(brief_path):
+        _ev_clause = "appended"
+        print("consult: appended the evidence clause to the seats' copy (each finding: path:line "
+              "with a '> ' quote, a Searched: line, or a Check:, or 'No evidence available: why')")
+    else:
+        _ev_clause = "already in the brief"
+    _ev_policy = dict(F.EVIDENCE_POLICY, clause=_ev_clause)
 
     # THE BRIEF CHECKLIST -- before dispatch, because after it the quota is spent and the
     # answers are shaped by whatever was asked. Advisory: it never stops a round.
@@ -3264,6 +3278,9 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         # SIDE ANALYSIS ONLY (user decision 2026-09-24): which seats would have counted had a
         # real line quoted at the wrong number been forgiven. Never feeds label or complete.
         "sensitivity": CA.sensitivity(results),
+        # The evidence rule that labelled this round (always on since 1.2), so a reader of an
+        # old ROUND.json knows which rule and labels applied.
+        "evidence_policy": _ev_policy,
     }
     _write_json(os.path.join(out_dir, "ROUND.json"), manifest)
     for r in results:
@@ -3350,7 +3367,6 @@ def make_debate_asker(cfg, out_dir, repo=None, yes=False, resume=False):
             c2 = dict(cfg)
             c2["reframe"] = False
             c2["brief_check"] = False
-            c2["evidence_clause"] = False    # debate briefs carry their own evidence rules
             if effort:
                 c2["effort"] = dict(cfg.get("effort") or {})
                 c2["effort"][seat] = effort
@@ -3360,7 +3376,8 @@ def make_debate_asker(cfg, out_dir, repo=None, yes=False, resume=False):
                 for attempt in (1, 2):
                     try:
                         _m, rs = run_round(c2, brief, os.path.join(root, label),
-                                           requested=[seat], repo=repo)
+                                           requested=[seat], repo=repo,
+                                           evidence_brief_by="debate")
                         break
                     except ConsentNeeded as e:
                         if yes and attempt == 1:
@@ -3514,8 +3531,9 @@ def main(argv=None):
     p.add_argument("--seat", required=True); p.add_argument("--brief", required=True)
     p.add_argument("--out-dir", required=True); p.add_argument("--repo")
     p.add_argument("--nonce")
-    p.add_argument("--no-evidence-clause", action="store_true",
-                   help="do not append the evidence-not-opinion clause (labels are still computed)")
+    # Removed in 1.2 (the evidence rule is always on). Still parsed, so that passing it is
+    # refused with the reason instead of failing as an unknown option or being ignored.
+    p.add_argument("--no-evidence-clause", action="store_true", help=argparse.SUPPRESS)
     consent_args(p)
     p = sub.add_parser("round")
     p.add_argument("--brief", required=True); p.add_argument("--out-dir", required=True)
@@ -3529,8 +3547,9 @@ def main(argv=None):
     consent_args(p)
     p.add_argument("--no-reframe", action="store_true",
                    help="do not append the reframe clause to a design-ish brief")
-    p.add_argument("--no-evidence-clause", action="store_true",
-                   help="do not append the evidence-not-opinion clause (labels are still computed)")
+    # Removed in 1.2 (the evidence rule is always on). Still parsed, so that passing it is
+    # refused with the reason instead of failing as an unknown option or being ignored.
+    p.add_argument("--no-evidence-clause", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--no-brief-check", action="store_true",
                    help="skip the advisory brief-craft checklist printed before dispatch")
     p.add_argument("--substitute-auth", action="store_true",
@@ -3557,6 +3576,14 @@ def main(argv=None):
 
     a = ap.parse_args(argv)
     cfg = load_seats()
+    if getattr(a, "no_evidence_clause", False):
+        # (A config file cannot turn it off either: consult_config refuses the key by name.)
+        how = "--no-evidence-clause"
+        print("consult: NOT STARTED -- %s was removed in 1.2: the evidence rule is always on for "
+              "every consult. Each finding gives evidence (a '> ' quote, a Searched: line or a "
+              "Check:) or says 'No evidence available: <why>' and is flagged OPINION; opinions are "
+              "kept, never dropped. Remove the setting and re-run. Nothing was sent." % how)
+        return 2
     seats = [s.strip() for s in a.seats.split(",")] if getattr(a, "seats", None) else None
     caller, caller_how = detect_caller(getattr(a, "caller", None))
     cfg["_caller"] = {"key": caller, "how": caller_how}
@@ -3638,8 +3665,8 @@ def main(argv=None):
             print("consult: NOT STARTED -- %s" % e)
             print("consult: no seat was dispatched; this is not a model or quota failure.")
             return 3
-        if not getattr(a, "no_evidence_clause", False):
-            F.ensure_evidence_clause(safe_brief)
+        print(F.policy_line())
+        F.ensure_evidence_clause(safe_brief)
         # THE SAME PROOF OF READING AS A ROUND (round 8): without a planted quote, an answer
         # with the token and no sign of the code passed as OK.
         challenge = []
@@ -3677,7 +3704,6 @@ def main(argv=None):
     if a.cmd == "round":
         cfg["brief_check"] = not getattr(a, "no_brief_check", False)
         cfg["reframe"] = not getattr(a, "no_reframe", False)
-        cfg["evidence_clause"] = not getattr(a, "no_evidence_clause", False)
         cfg["substitute_auth"] = getattr(a, "substitute_auth", False)
         if getattr(a, "quick", False) and not seats:
             seats = roster_for_tier(cfg, 2, caller)[:1]
@@ -3727,6 +3753,7 @@ def main(argv=None):
                   "replaced. Log the seat in and re-run, or add --substitute-auth to fall back "
                   "on purpose.")
             return 4
+        print(F.policy_line())
         print(manifest["label"])
         for lab in manifest.get("labels") or []:
             print("! %s" % lab)

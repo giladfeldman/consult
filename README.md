@@ -91,44 +91,61 @@ not as a fact: models are often wrong in both directions.
    marked `DEGRADED` when that leaves fewer independent providers than you asked for.
 6. Saves every answer, every refusal (word for word) and a `ROUND.json` summary in the folder you name.
 
-## Evidence, not opinion (new in 1.1)
+## Evidence, not opinion (always on since 1.2)
 
 A model's review is only useful when you can check it. consult therefore asks every model for
-evidence, and then **labels each finding by script**, not by asking another model:
+evidence, in every consult (a review, a design question, a request for an opinion), and then
+**labels each finding by script**, not by asking another model. There is no off switch: an
+opinion is welcome, but it says so, and it is shown as one.
 
-- Each finding should cite `file:line`, quote the line(s) it rests on verbatim (on lines starting
-  `> `), say why (`Why:`), say what would show it wrong (`Wrong if:`), and give a check anyone can
-  rerun (`Check:`) when one exists. consult adds this request to every model's copy of the brief.
-- The script compares every quote with the file. A finding with a matching quote is `SUPPORTED`;
-  one with no matching quote but a rerunnable check is `REPRODUCIBLE`; one with neither is
-  `UNSUPPORTED (opinion)`. Invented quotes are struck. Missing reasoning or a missing "wrong if"
-  is flagged. Findings are labelled, never dropped, and the labels never change whether the
-  model's answer counted.
-- In a debate (below), the same rule is stricter: a position with no verified quote, with
-  reasoning under 40 characters or not naming the evidence it quotes, or with no "what would
-  change my mind", is labelled **OPINION**, ranked below evidence-backed positions, and **never
+- Each finding cites `file:line` and gives at least one kind of evidence: the line(s) it rests on,
+  quoted verbatim (on lines starting `> `); for something that is **missing** (a missing check, test
+  or report), a search: `Searched: "<exact text>" in <file or folder>`; or a check anyone can rerun
+  (`Check:`). It says why (`Why:`) and what would show it wrong (`Wrong if:`). When a model has no
+  evidence, it writes `No evidence available: <why>`. consult adds this request to every model's
+  copy of the brief.
+- The script labels each finding with what it could check:
+
+  | Label | What the script established |
+  |---|---|
+  | `QUOTE-VERIFIED` | the quoted text is in the cited file |
+  | `SEARCH-VERIFIED` | the script ran the search over files inside the repository and found nothing, so the absence is confirmed |
+  | `CHECK-PROPOSED` | a check was given; consult never runs it, so it is not verified until someone does |
+  | `OPINION (declared)` | the model said it has no evidence, and why |
+  | `OPINION (undeclared)` | no evidence and no statement: a format gap |
+
+  Invented quotes are struck; a search that finds the text it says is missing is struck. Missing
+  reasoning or a missing "wrong if" is flagged. Findings are labelled, never dropped, and the
+  labels never change whether the model's answer counted.
+- In a debate (below), the same rule decides what counts: a position counts only when it rests on
+  a verified quote or a count or search the script ran, names that evidence in reasoning of at
+  least 40 characters, and says what would change its mind. Otherwise it is **OPINION** (declared
+  or undeclared) or CHECK-PROPOSED, shown below the evidence-backed positions, and it **never
   counts** toward any outcome.
+- Every `ROUND.json`, every `findings.json` and the first line of every report name the rule that
+  labelled it (`Evidence policy evidence-v2 (always on)`), so an old round can be read correctly.
 
 ```mermaid
 flowchart LR
-    A[Your agent writes a brief] --> B[consult adds a hidden token,<br/>lines to quote, and the<br/>evidence-not-opinion request]
+    A[Your agent writes a brief] --> B[consult adds a hidden token,<br/>lines to quote, and the<br/>evidence request]
     B --> C1[Model 1, read-only]
     B --> C2[Model 2, read-only]
     C1 --> D[Script checks each answer:<br/>token, quoted lines, refusals]
     C2 --> D
-    D --> E[Script labels each finding:<br/>SUPPORTED / REPRODUCIBLE /<br/>UNSUPPORTED opinion]
+    D --> E[Script labels each finding:<br/>QUOTE-VERIFIED / SEARCH-VERIFIED /<br/>CHECK-PROPOSED / OPINION]
     E --> F[ROUND.json + every answer<br/>+ findings.json per model]
     F --> G[Your agent reports;<br/>you decide]
 ```
 
 **What the script can and cannot do.** It checks only what code can check without judgement:
 that a quoted text appears in the cited file (exact match after normalising case, spacing and
-typographic quotes, so a paraphrase does not count), and, in a debate, that a stated count of a
-text in the evidence is right. It never runs a command a model proposes: running a model's
-command on your computer is a security risk, so those are listed for you or your agent to run. A
-matching quote shows the line exists, not that the reasoning about it is right. A real insight
-the model did not quote is labelled opinion: read those too. The label says what can be checked,
-not what is true.
+typographic quotes, so a paraphrase does not count), that a searched text appears nowhere in the
+named files inside the repository, and, in a debate, that a stated count of a text in the evidence
+is right. It never runs a command a model proposes: running a model's command on your computer is
+a security risk, so those are listed for you or your agent to run. A matching quote shows the line
+exists, not that the reasoning about it is right; a search that finds nothing shows the exact text
+is absent, not that nothing equivalent is there. A real insight the model did not back is labelled
+opinion: read those too. The label says what was checked, not what is true.
 
 ### Example: one ordinary round, with and without the evidence request
 
@@ -141,8 +158,8 @@ dropped); it has since been fixed and tested. Without the evidence request, the 
    - A heading also resets `cur` to None, so text after it is dropped until the next list item.
 ```
 
-Label: `UNSUPPORTED (opinion)`, no falsifier. The claim was right, but nothing in it could be
-checked by script. With the evidence request:
+Label (1.2 names): `OPINION (undeclared)`, no falsifier. The claim was right, but nothing in it
+could be checked by script. With the evidence request:
 
 ```text
 4. **Whole findings are dropped when they use a heading style such as `### 1. Title`.** `scripts/findings.py:76-85`
@@ -154,16 +171,20 @@ checked by script. With the evidence request:
    Check: `split_findings("### 1. foo\n> quote\n### 2. bar")` should return `[]`.
 ```
 
-Label: `SUPPORTED` (lines 76 and 81 verified; `cur = None` struck as too short to identify), flagged
+Label: `QUOTE-VERIFIED` (lines 76 and 81 verified; `cur = None` struck as too short to identify), flagged
 `no_falsifier`. Across the whole answer, measured on the same brief, same model:
 
 | | without the request | with it |
 |---|---|---|
 | findings | 12 | 8 |
 | backed by a verified quote | 3 | 8 |
-| unsupported (opinion) | 9 | 0 |
+| opinion (no verified quote or check) | 9 | 0 |
 | missing a "wrong if" | 12 | 5 |
 | answer length | 5,562 characters | 6,031 characters |
+
+That was one run of one model on one brief, measured in 1.1. It shows the models followed the
+format; it does not show the findings got better, and it does not show whether the 4 fewer
+findings were real ones lost.
 
 ## Debate mode (new in 1.1)
 
@@ -305,6 +326,6 @@ This software is licensed under the [GNU Affero General Public License v3.0](LIC
 
 **How to cite.** If you use this software in research, please cite it. GitHub's *Cite this repository* button (from [CITATION.cff](CITATION.cff)) gives APA and BibTeX. In APA style:
 
-> Feldman, G. (2026). *consult: cross-model second opinions with proof of reading for AI coding agents* (Version 1.1.0) [Computer software]. https://github.com/giladfeldman/consult
+> Feldman, G. (2026). *consult: cross-model second opinions with proof of reading for AI coding agents* (Version 1.2.0) [Computer software]. https://github.com/giladfeldman/consult
 
 <!-- license-citation:end -->

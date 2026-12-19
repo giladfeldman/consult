@@ -60,7 +60,13 @@ suite on disk is listed here (a test checks that the list is complete):
 - `test_debate_20261218.py` - `consult debate` (v1.1) on stub seats: the evidence check, routing,
   the guard, the preferred pair, the report and the decisions
 - `test_findings_evidence_20261218.py` - evidence, not opinion, in a round: each finding labelled
-  SUPPORTED / REPRODUCIBLE / UNSUPPORTED by script, never dropped, a check step never run
+  by script (QUOTE-VERIFIED / CHECK-PROPOSED / OPINION), never dropped, a check step never run
+- `test_evidence_rule_v2_20261219.py` - the 1.2 rule, always on: the off switch refused with the
+  reason, SEARCH-VERIFIED absences (repo-only, every search must hold), declared and undeclared
+  OPINION, the policy in ROUND.json, every findings.json and the report's first line
+- `test_debate_evidence_v2_20261219.py` - the same rule for debate positions: a verified count or
+  search is evidence, a proposed command is CHECK-PROPOSED and does not count, declared and
+  undeclared OPINION, the policy line on the debate report
 - `test_brief_echo_20261218.py` - a refusal word the seat's CLI echoes back from the brief is not a
   refusal, while the CLI's own refusal line still is
 - `test_job_kill_20261218.py` - on Windows a timed-out seat's whole tree is stopped through a job
@@ -93,5 +99,5 @@ suite on disk is listed here (a test checks that the list is complete):
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 250 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 273 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

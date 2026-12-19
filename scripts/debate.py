@@ -58,7 +58,7 @@ import threading
 import unicodedata
 import uuid
 
-POLICY_VERSION = "debate-v1"
+POLICY_VERSION = "debate-v2"   # v2 (1.2): search checks, declared opinions, CHECK-PROPOSED
 
 EVIDENCE = "evidence_resolution"
 CONSENSUS = "model_consensus"
@@ -397,6 +397,7 @@ def _match_option(v, options):
 
 MIN_REASONING_CHARS = 40
 MIN_FALSIFIER_CHARS = 20
+MIN_DECLARATION_CHARS = 10
 _EVID_RX = re.compile(r"\bE(\d+)\b")
 
 
@@ -404,12 +405,25 @@ def check_deterministic(dc, ev_by_id):
     """The position's `deterministic_check`: what anyone can rerun to settle the claim.
 
     Code runs ONLY its own safe checks: `count` (how often a literal text occurs in one evidence
-    file, normalised like quotes). A `command` is recorded for a person or the calling agent to
+    file, normalised like quotes) and `search` (the same, for a claim that something is MISSING:
+    verified only when the text occurs zero times). A `command` is recorded for a person or the calling agent to
     run and is NEVER executed here: running model-proposed commands is a security risk. `none`
     must say why no deterministic check exists. Anything else is `missing`."""
     if not isinstance(dc, dict):
         return {"kind": None, "status": "missing", "reason": "no deterministic_check given"}
     kind = dc.get("kind")
+    if kind == "search":
+        eid = dc.get("evidence")
+        ev = ev_by_id.get(eid) if isinstance(eid, str) else None
+        lit = dc.get("text")
+        if ev is None or not isinstance(lit, str) or len(norm(lit)) < 3:
+            return dict(dc, status="struck", reason="search needs an evidence id and a text of "
+                                                    "at least 3 characters")
+        got = _norm_index(ev["lines"])[0].count(norm(lit))
+        if got == 0:
+            return dict(dc, status="verified", reason="", counted=0)
+        return dict(dc, status="struck", reason="found %d time(s): the text is not missing" % got,
+                    counted=got)
     if kind == "count":
         eid = dc.get("evidence")
         ev = ev_by_id.get(eid) if isinstance(eid, str) else None
@@ -439,15 +453,36 @@ def check_deterministic(dc, ev_by_id):
     return dict(dc, status="missing", reason="unknown kind %r" % (kind,))
 
 
+def _verified_check(pos):
+    dc = pos.get("deterministic_check") or {}
+    return dc if dc.get("kind") in ("count", "search") and dc.get("status") == "verified" else None
+
+
 def assess_evidence(pos):
-    """Evidence, not opinion. A position counts only when it rests on verified evidence AND
-    explains itself: at least one verified quote, reasoning that names the evidence id of a
-    verified quote, and a falsifier. Otherwise it is labelled OPINION, kept and shown, and
-    never counts toward any outcome."""
+    """Evidence, not opinion (always on). A position counts only when it rests on evidence the
+    script verified -- a quote, or a count or search -- AND explains itself: reasoning that names
+    that evidence id, and a falsifier. A position whose only basis is a proposed command is
+    CHECK-PROPOSED (never run here; it does not count until someone runs it). Anything else is
+    OPINION: `declared` when the position states `no_evidence: <why>`, `undeclared` (a format
+    gap) when it does not. Opinions are kept and shown and never count toward any outcome."""
     why = []
     vids = {q.get("evidence") for q in verified(pos.get("quotes"))}
+    vc = _verified_check(pos)
+    if vc:
+        vids.add(vc.get("evidence"))
+    decl = pos.get("no_evidence")
+    decl = decl.strip() if isinstance(decl, str) else ""
+    if len(decl) < MIN_DECLARATION_CHARS or decl.lower() in ("n/a", "none", "-"):
+        decl = ""
+    pos["no_evidence"] = decl or None
+    dc = pos.get("deterministic_check") or {}
     if not vids:
-        why.append("no verified quote")
+        if dc.get("status") == "proposed":
+            pos["evidence_class"] = "check-proposed"
+            pos["opinion_kind"] = None
+            pos["opinion_because"] = ["only a proposed check, not run by consult"]
+            return pos
+        why.append("no verified quote, count or search")
     reason = (pos.get("reasoning") or "").strip()
     if len(reason) < MIN_REASONING_CHARS:
         why.append("reasoning shorter than %d characters" % MIN_REASONING_CHARS)
@@ -460,6 +495,12 @@ def assess_evidence(pos):
     if (pos.get("deterministic_check") or {}).get("status") == "struck":
         why.append("its deterministic check was struck by code")
     pos["evidence_class"] = "opinion" if why else "evidence"
+    pos["opinion_kind"] = None
+    if why:
+        pos["opinion_kind"] = "declared" if (decl and not vids) else "undeclared"
+        if pos["opinion_kind"] == "undeclared":
+            why.append("format gap: no evidence and no no_evidence statement" if not vids
+                       else "format gap: evidence given but the position does not explain it")
     pos["opinion_because"] = why
     return pos
 
@@ -493,7 +534,8 @@ def parse_positions(text, frame, claim_ids, ev_by_id, min_chars, debate_round=Fa
                "confidence": r.get("confidence"),
                "reasoning": r.get("reasoning") if isinstance(r.get("reasoning"), str) else "",
                "would_change_my_mind": r.get("would_change_my_mind")
-               if isinstance(r.get("would_change_my_mind"), str) else ""}
+               if isinstance(r.get("would_change_my_mind"), str) else "",
+               "no_evidence": r.get("no_evidence")}
         if debate_round:
             pos["changed_by"] = [check_quote(q, ev_by_id, min_chars, cache) for q in
                                  (r.get("changed_by") if isinstance(r.get("changed_by"), list)
@@ -598,7 +640,8 @@ def claim_settled(positions, labels):
         return False
     if len({p["verdict"] for p in ps}) != 1:
         return False
-    return all(p.get("counts", False) and verified(p["quotes"]) for p in ps)
+    return all(p.get("counts", False) and (verified(p["quotes"]) or _verified_check(p))
+               for p in ps)
 
 
 def _short(q, n=160):
@@ -750,14 +793,19 @@ EVIDENCE_RULES = """## Rules for evidence
 - Give any arithmetic as an expression and its result; a script recomputes it (numbers,
   + - * / ** ( ), sqrt, log, log10, exp, abs, round, min, max).
 - If the evidence cannot settle a claim, say so in your reasoning; do not guess.
-- **Evidence, not opinion.** A position counts only if it has at least one verified quote,
-  reasoning of at least %(reason)d characters that names the evidence id (E1, E2...) of a quote you
-  gave, and a falsifier (`would_change_my_mind`). Anything else is labelled OPINION in the report
-  and never counts toward agreement or any outcome.
+- **Evidence, not opinion (always on).** A position counts only if it rests on evidence the script
+  verifies -- a quote, or a `count` or `search` check below -- with reasoning of at least
+  %(reason)d characters that names that evidence id (E1, E2...), and a falsifier
+  (`would_change_my_mind`). If you have no evidence, say so in `no_evidence` ("<why>"): the
+  position is shown as OPINION (declared). A position with neither is OPINION (undeclared), a
+  format gap. Opinions are kept in the report and never count toward agreement or any outcome.
 - `deterministic_check`: what anyone can rerun to settle the claim. `{"kind": "count", "evidence":
   "E1", "text": "<literal>", "expected": 3}` is run by the script (occurrences in that file);
-  `{"kind": "command", "command": "..."}` is shown to a person and never run;
-  `{"kind": "none", "reason": "..."}` when no deterministic check exists.
+  `{"kind": "search", "evidence": "E1", "text": "<literal>"}` is run by the script for a claim
+  that something is MISSING (verified only when the text occurs zero times);
+  `{"kind": "command", "command": "..."}` is shown to a person and never run (CHECK-PROPOSED: it
+  does not count until someone runs it); `{"kind": "none", "reason": "..."}` when no
+  deterministic check exists.
 """
 
 POSITION_SCHEMA = """{
@@ -767,8 +815,9 @@ POSITION_SCHEMA = """{
      "calculations": [{"expression": "12/40*100", "result": 30}],
      "reasoning": "<why the quoted evidence supports the verdict>",
      "would_change_my_mind": "<what evidence would make you change this verdict>",
-     "deterministic_check": {"kind": "count|command|none", "evidence": "E1", "text": "...",
-                             "expected": 1, "command": "...", "reason": "..."}%(extra)s}
+     "deterministic_check": {"kind": "count|search|command|none", "evidence": "E1",
+                             "text": "...", "expected": 1, "command": "...", "reason": "..."},
+     "no_evidence": "<only when you have no evidence: why>"%(extra)s}
   ]
 }"""
 
@@ -806,8 +855,15 @@ def _position_md(label, pos):
         label, pos["verdict"], pos.get("confidence") or "not stated",
         (" -- changed from %r" % pos["changed_from"]) if pos.get("changed") else "")]
     if pos.get("evidence_class") == "opinion":
-        lines.append("  - OPINION -- no verified evidence basis (%s); does not count"
-                     % "; ".join(pos.get("opinion_because") or []))
+        if pos.get("opinion_kind") == "declared":
+            lines.append("  - OPINION (declared) -- no evidence available: %s; does not count"
+                         % neutral(pos.get("no_evidence") or ""))
+        else:
+            lines.append("  - OPINION (undeclared: format gap) -- %s; does not count"
+                         % "; ".join(pos.get("opinion_because") or []))
+    elif pos.get("evidence_class") == "check-proposed":
+        lines.append("  - CHECK-PROPOSED -- its only basis is a check consult does not run; does "
+                     "not count until someone runs it")
     if pos.get("reasoning"):
         lines.append("  Reasoning: %s" % neutral(pos["reasoning"]).strip())
     dc = pos.get("deterministic_check") or {}
@@ -1249,7 +1305,8 @@ def report_md(rec):
     lab = rec["labels"]
     by_claim = {c["id"]: c for c in rec["frame"]["claims"]}
     ev_names = {e["id"]: e["name"] for e in rec["evidence"]}
-    out = ["# consult debate report", "",
+    import findings as F   # here, not at the top: findings imports this module
+    out = [F.policy_line(), "", "# consult debate report", "",
            "Run %s, policy %s, finished %s." % (rec["run_id"], rec["policy_version"],
                                                 rec.get("finished")),
            "", "**Question:** %s" % rec["frame"]["question"], "",
@@ -1306,8 +1363,15 @@ def _positions_table(rec, c):
             ch = "yes, with evidence" if p.get("supported_change") else "yes, NO evidence (flagged)"
         basis = "--"
         if p:
-            basis = ("evidence" if p.get("evidence_class") == "evidence"
-                     else "OPINION: " + "; ".join(p.get("opinion_because") or []))
+            if p.get("evidence_class") == "evidence":
+                basis = "evidence"
+            elif p.get("evidence_class") == "check-proposed":
+                basis = "CHECK-PROPOSED (not run; does not count)"
+            elif p.get("opinion_kind") == "declared":
+                basis = "OPINION (declared): " + neutral(p.get("no_evidence") or "")
+            else:
+                basis = "OPINION (undeclared: format gap): " + "; ".join(
+                    p.get("opinion_because") or [])
         dc = (p or {}).get("deterministic_check") or {}
         rows.append("| %s | %s | %s | %s | %s | %s | %d | %d | %s |" % (
             lbl, lab[lbl], (f or {}).get("verdict", "no answer"), (p or {}).get("verdict", "no answer"),

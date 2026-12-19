@@ -1,14 +1,15 @@
 """Evidence, not opinion, in an ordinary round (owner requirement, 2026-12-18).
 
-Every finding a seat reports is labelled by code: SUPPORTED (a `> ` quote that matches the
-cited file), REPRODUCIBLE (a check step, which consult never runs) or UNSUPPORTED (opinion).
+Every finding a seat reports is labelled by code: QUOTE-VERIFIED (a `> ` quote that matches the
+cited file), CHECK-PROPOSED (a check step, which consult never runs) or OPINION (renamed in 1.2
+from SUPPORTED / REPRODUCIBLE / UNSUPPORTED; the 1.2 additions are in test_evidence_rule_v2).
 Class members, one probe each; each was run against the code before findings.py existed:
-  1. a finding with no quote at all             -> UNSUPPORTED
-  2. an invented quote                          -> struck, UNSUPPORTED
-  3. a real quote (two-sided control)           -> SUPPORTED
+  1. a finding with no quote at all             -> OPINION
+  2. an invented quote                          -> struck, OPINION
+  3. a real quote (two-sided control)           -> QUOTE-VERIFIED
   4. empty reasoning                            -> flagged no_reasoning
   5. no falsifier                               -> flagged no_falsifier
-  6. a reproduction step only                   -> REPRODUCIBLE, and the step is NOT run
+  6. a reproduction step only                   -> CHECK-PROPOSED, and the step is NOT run
   7. findings are never dropped                 -> every numbered item is labelled
   8. a quote shorter than the minimum           -> struck
   9. the brief copy gets the clause once; the committed brief is never edited
@@ -50,13 +51,13 @@ def _one(tmp_path, body):
 def test_a_finding_with_no_quote_is_unsupported(tmp_path):
     f = _one(tmp_path, "1. stats.py:6 mean() is wrong for missing values.\n   %s\n   %s\n"
              % (WHY, WRONG))
-    assert f["label"] == F.UNSUPPORTED
+    assert f["label"] == F.OPINION
 
 
 def test_an_invented_quote_is_struck_and_does_not_support(tmp_path):
     f = _one(tmp_path, "1. stats.py:6 mean divides by the wrong count\n"
              "   > return total(xs) / count_non_missing(xs)\n   %s\n   %s\n" % (WHY, WRONG))
-    assert f["label"] == F.UNSUPPORTED
+    assert f["label"] == F.OPINION
     assert "struck_quote" in f["flags"]
     assert f["quotes"][0]["status"] == "struck"
 
@@ -64,7 +65,7 @@ def test_an_invented_quote_is_struck_and_does_not_support(tmp_path):
 def test_a_real_quote_supports_the_finding(tmp_path):
     f = _one(tmp_path, "1. stats.py:6 mean divides by the wrong count\n"
              "   > return total(xs) / len(xs)\n   %s\n   %s\n" % (WHY, WRONG))
-    assert f["label"] == F.SUPPORTED
+    assert f["label"] == F.QUOTE_VERIFIED
     assert f["flags"] == []
     assert f["quotes"][0]["found_line"] == 6
 
@@ -72,7 +73,7 @@ def test_a_real_quote_supports_the_finding(tmp_path):
 def test_empty_reasoning_is_flagged(tmp_path):
     f = _one(tmp_path, "1. stats.py:6 bad\n   > return total(xs) / len(xs)\n   %s\n" % WRONG)
     assert "no_reasoning" in f["flags"]
-    assert f["label"] == F.SUPPORTED          # a label, not a verdict: the quote still counts
+    assert f["label"] == F.QUOTE_VERIFIED          # a label, not a verdict: the quote still counts
 
 
 def test_a_missing_falsifier_is_flagged(tmp_path):
@@ -85,7 +86,7 @@ def test_a_reproduction_step_is_reproducible_and_never_run(tmp_path):
     cmd = "python -c \"open(r'%s','w').write('x')\"" % marker
     f = _one(tmp_path, "1. stats.py:6 mean is biased\n   %s\n   %s\n   Check: %s\n"
              % (WHY, WRONG, cmd))
-    assert f["label"] == F.REPRODUCIBLE
+    assert f["label"] == F.CHECK_PROPOSED
     assert f["reproduction_run_by_consult"] is False
     assert not marker.exists(), "consult ran a model-proposed command"
 
@@ -98,14 +99,15 @@ def test_findings_are_never_dropped(tmp_path):
             % (WHY, WRONG))
     res = F.analyze(body, _repo(tmp_path))
     assert res["total"] == 3
-    assert [f["label"] for f in res["findings"]] == [F.SUPPORTED, F.UNSUPPORTED, F.SUPPORTED]
-    assert res["counts"] == {F.SUPPORTED: 2, F.REPRODUCIBLE: 0, F.UNSUPPORTED: 1}
+    assert [f["label"] for f in res["findings"]] == [F.QUOTE_VERIFIED, F.OPINION, F.QUOTE_VERIFIED]
+    assert res["counts"] == {F.QUOTE_VERIFIED: 2, F.SEARCH_VERIFIED: 0, F.CHECK_PROPOSED: 0,
+                             F.OPINION_DECLARED: 0, F.OPINION_UNDECLARED: 1}
 
 
 def test_a_too_short_quote_is_struck(tmp_path):
     f = _one(tmp_path, "1. stats.py:6 bad\n   > len(xs)\n   %s\n   %s\n" % (WHY, WRONG))
     assert f["quotes"][0]["status"] == "struck"
-    assert f["label"] == F.UNSUPPORTED
+    assert f["label"] == F.OPINION
 
 
 def test_the_clause_goes_on_the_copy_once(tmp_path):
@@ -150,7 +152,8 @@ def test_a_round_writes_labels_and_a_manifest_row(tmp_path, monkeypatch):
     assert "Evidence, not opinion" not in brief.read_text(encoding="utf-8")
     man = json.loads((out / "ROUND.json").read_text(encoding="utf-8"))
     ev = man["seats"][0]["evidence"]
-    assert ev["counts"] == {F.SUPPORTED: 1, F.REPRODUCIBLE: 0, F.UNSUPPORTED: 1}
+    assert ev["counts"] == {F.QUOTE_VERIFIED: 1, F.SEARCH_VERIFIED: 0, F.CHECK_PROPOSED: 0,
+                            F.OPINION_DECLARED: 0, F.OPINION_UNDECLARED: 1}
     assert man["seats"][0]["verdict"] == V.OK      # labels never change the verdict
     files = [p.name for p in out.iterdir() if p.name.endswith(".findings.json")]
     assert len(files) == 1, files
@@ -161,7 +164,7 @@ def test_a_round_writes_labels_and_a_manifest_row(tmp_path, monkeypatch):
 
 def test_an_inline_span_of_spaces_is_not_a_verified_quote(tmp_path):
     f = _one(tmp_path, "1. stats.py:6 bad `%s`\n   %s\n   %s\n" % (" " * 14, WHY, WRONG))
-    assert f["label"] == F.UNSUPPORTED, f
+    assert f["label"] == F.OPINION, f
 
 
 def test_a_quote_far_from_its_cited_line_is_flagged(tmp_path):
@@ -179,7 +182,7 @@ def test_heading_style_findings_are_not_dropped(tmp_path):
             "### 2. Second\nstats.py:1 opinion only.\n" % (WHY, WRONG))
     res = F.analyze(body, _repo(tmp_path))
     assert res["total"] == 2, res
-    assert [f["label"] for f in res["findings"]] == [F.SUPPORTED, F.UNSUPPORTED]
+    assert [f["label"] for f in res["findings"]] == [F.QUOTE_VERIFIED, F.OPINION]
 
 
 def test_a_numbered_line_inside_a_fence_does_not_switch_modes(tmp_path):
@@ -198,7 +201,7 @@ def test_column_zero_sub_bullets_stay_with_their_finding(tmp_path):
             % (WHY, WRONG))
     res = F.analyze(body, _repo(tmp_path))
     assert res["total"] == 1, res
-    assert res["findings"][0]["label"] == F.REPRODUCIBLE
+    assert res["findings"][0]["label"] == F.CHECK_PROPOSED
     assert res["findings"][0]["flags"] == []
 
 
@@ -206,18 +209,18 @@ def test_a_quote_spanning_a_blank_line_matches(tmp_path):
     f = _one(tmp_path, "1. stats.py:3 two functions\n"
              "   > return sum(x for x in xs if x is not None)\n"
              "   > def mean(xs):\n   %s\n   %s\n" % (WHY, WRONG))
-    assert f["label"] == F.SUPPORTED, f["quotes"]
+    assert f["label"] == F.QUOTE_VERIFIED, f["quotes"]
 
 
 def test_a_fence_or_an_empty_check_is_not_a_reproduction_step(tmp_path):
     f = _one(tmp_path, "1. stats.py:6 bad\n```\nreturn total(xs) / count(xs)\n```\n%s\n%s\n"
              % (WHY, WRONG))
-    assert f["label"] == F.UNSUPPORTED, "a fenced (unchecked) quote is not a reproduction step"
+    assert f["label"] == F.OPINION, "a fenced (unchecked) quote is not a reproduction step"
     f = _one(tmp_path, "1. stats.py:6 bad\n   %s\n   %s\n   Test: none\n" % (WHY, WRONG))
-    assert f["label"] == F.UNSUPPORTED
+    assert f["label"] == F.OPINION
     f = _one(tmp_path, "1. stats.py:6 bad\n   %s\n   %s\n   Check:\n```\npython -m pytest\n```\n"
              % (WHY, WRONG))
-    assert f["label"] == F.REPRODUCIBLE, "a Check: label followed by a fence is a step"
+    assert f["label"] == F.CHECK_PROPOSED, "a Check: label followed by a fence is a step"
 
 
 def test_a_dot_folder_path_resolves(tmp_path):
@@ -225,7 +228,7 @@ def test_a_dot_folder_path_resolves(tmp_path):
     (r / ".github").mkdir(parents=True)
     (r / ".github" / "ci.yml").write_text("run: python -m pytest -q --strict\n", encoding="utf-8")
     res = F.analyze("1. .github/ci.yml:1 bad\n   > run: python -m pytest -q --strict\n", str(r))
-    assert res["findings"][0]["label"] == F.SUPPORTED, res["findings"][0]
+    assert res["findings"][0]["label"] == F.QUOTE_VERIFIED, res["findings"][0]
 
 
 def test_a_path_inside_a_quote_is_not_a_citation(tmp_path):
@@ -258,7 +261,7 @@ def test_stacked_quotes_from_different_lines_are_checked_one_by_one(tmp_path):
              "   %s\n   %s\n" % (WHY, WRONG))
     st = [q["status"] for q in f["quotes"]]
     assert st == ["verified", "verified", "struck"], f["quotes"]
-    assert f["label"] == F.SUPPORTED
+    assert f["label"] == F.QUOTE_VERIFIED
 
 
 def test_a_real_passage_stays_one_quote(tmp_path):
@@ -342,3 +345,65 @@ def test_a_resumed_seat_is_not_relabelled_from_an_empty_text(tmp_path, monkeypat
     assert man["seats"][0].get("resumed")
     ev = man["seats"][0].get("evidence")
     assert ev is None or ev.get("total") == 2, ev
+
+
+# ------------------------------------------------- 2026-12-19 three-model round (Sol, Sonnet, Fable)
+
+def test_a_brief_that_mentions_the_heading_still_gets_the_clause(tmp_path):
+    """findings.py skipped the clause when the owner's brief merely contained the heading text."""
+    b = tmp_path / "b.md"
+    b.write_text("# Review\n\n## Evidence, not opinion\n\nMy own notes on the rule.\n",
+                 encoding="utf-8")
+    assert F.ensure_evidence_clause(str(b)) is True
+    body = b.read_text(encoding="utf-8")
+    assert F.EVIDENCE_MARKER in body and "Why:" in body
+    assert F.ensure_evidence_clause(str(b)) is False, "appended once"
+
+
+def _round_with(tmp_path, monkeypatch, cfg_overrides):
+    repo = _repo(tmp_path)
+    out = tmp_path / "out"
+    brief = tmp_path / "brief.md"
+    brief.write_text("# Review stats.py for bugs\n", encoding="utf-8")
+    monkeypatch.setattr(C, "probe", lambda cfg_, n: {
+        "seat": n, "provider": cfg_["seats"][n]["provider"], "display": n, "verdict": V.OK,
+        "ok": True, "seconds": 0.1, "reason": "stub"})
+    monkeypatch.setattr(C, "run_seat", lambda cfg_, name, *a, **k: {
+        "seat": name, "provider": cfg_["seats"][name]["provider"], "display": name,
+        "verdict": V.OK, "reason": "", "text": ANSWER, "chars": len(ANSWER),
+        "seconds": 0.1, "rc": 0, "raw_stdout": ANSWER, "stderr": ""})
+    cfg = _cfg()
+    cfg.update(cfg_overrides)
+    C.run_round(cfg, str(brief), str(out), requested=["sonnet"], repo=repo)
+    return json.loads((out / "ROUND.json").read_text(encoding="utf-8"))
+
+
+def test_no_config_key_turns_the_rule_off(tmp_path, monkeypatch):
+    """1.2: always on. Keys that used to (or might be guessed to) switch it off do nothing."""
+    man = _round_with(tmp_path, monkeypatch, {"evidence_clause": False,
+                                              "_evidence_clause_set_by": "x",
+                                              "_evidence_brief_by": "debate"})
+    assert man["evidence_policy"]["clause"] == "appended", man["evidence_policy"]
+
+
+def test_a_debate_stage_brief_is_not_given_the_clause_twice(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    out = tmp_path / "out"
+    brief = tmp_path / "brief.md"
+    brief.write_text("# a debate stage brief\n", encoding="utf-8")
+    monkeypatch.setattr(C, "probe", lambda cfg_, n: {
+        "seat": n, "provider": cfg_["seats"][n]["provider"], "display": n, "verdict": V.OK,
+        "ok": True, "seconds": 0.1, "reason": "stub"})
+    seen = []
+
+    def seat(cfg_, name, brief_, *a, **k):
+        seen.append(open(brief_, encoding="utf-8").read())
+        return {"seat": name, "provider": cfg_["seats"][name]["provider"], "display": name,
+                "verdict": V.OK, "reason": "", "text": ANSWER, "chars": len(ANSWER),
+                "seconds": 0.1, "rc": 0, "raw_stdout": ANSWER, "stderr": ""}
+    monkeypatch.setattr(C, "run_seat", seat)
+    C.run_round(_cfg(), str(brief), str(out), requested=["sonnet"], repo=repo,
+                evidence_brief_by="debate")
+    man = json.loads((out / "ROUND.json").read_text(encoding="utf-8"))
+    assert man["evidence_policy"]["clause"] == "stated by the debate brief"
+    assert F.EVIDENCE_MARKER not in seen[0]

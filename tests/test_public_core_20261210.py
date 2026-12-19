@@ -5,7 +5,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -253,18 +252,15 @@ def test_a_tool_event_carrying_the_brief_is_not_the_answer():
 # ------------------------------------------------------------------------- process tree
 
 def test_a_timeout_kills_the_grandchild_too():
-    d = tempfile.mkdtemp(prefix="consult-kill-")
-    pidf = os.path.join(d, "pid")
-    child = ("import subprocess,sys,time;"
-             "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);"
-             "open(%r,'w').write(str(p.pid));print('partial',flush=True);time.sleep(60)" % pidf)
-    t0 = time.time()
-    out, _err, rc, timed_out = C._run_proc([sys.executable, "-c", child], d, 3, dict(os.environ))
-    # 12 s for a 3 s timeout (v1.1, d-4cbf3f). The taskkill /T path alone took 13-14 s here,
-    # so a 3 s timeout returned after 25-36 s and the old 40 s bound hid it.
-    assert timed_out and rc == 124 and time.time() - t0 < 12, time.time() - t0
-    assert "partial" in out, "bytes written before the timeout are kept"
-    pid = int(open(pidf).read())
+    import _kill_harness as H
+    r = H.run_tree_timeout(C)
+    assert r["pid"] is not None, "the child never started within %d s: %r" % (r["timeout"], r)
+    # timeout + 9 s (v1.1, d-4cbf3f). The taskkill /T path alone took 13-14 s here, so a 3 s
+    # timeout returned after 25-36 s and the old 40 s bound hid it. A child too slow to start
+    # under load is retried with a longer timeout by the harness (d-6411cb), never failed.
+    assert r["timed_out"] and r["rc"] == 124 and r["took"] < r["timeout"] + H.KILL_SLACK, r
+    assert "partial" in r["out"], "bytes written before the timeout are kept"
+    pid = r["pid"]
     time.sleep(1)
     if os.name == "nt":
         r = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid], capture_output=True, text=True,

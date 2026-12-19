@@ -1,18 +1,25 @@
-"""Per-finding evidence check for an ordinary consult round: evidence, not opinion.
+"""Per-finding evidence check for an ordinary consult round. Every consult is evidence-based;
+an unevidenced claim is flagged OPINION (owner, 2026-12-19). The rule is always on.
 
 The round's proof of reading (token + planted quotes) shows a seat OPENED the files. It says
-nothing about whether each finding it reports is supported. This module labels every finding,
-by code, never by asking a model:
+nothing about whether each finding it reports is backed. This module labels every finding, by
+code, never by asking a model. The labels say what was CHECKED, never that a claim is true:
 
-  SUPPORTED     at least one `> quoted` line that matches the cited file (normalised exact
-                match, the same matcher the debate mode uses)
-  REPRODUCIBLE  no verified quote, but a reproduction step (`Check:` / `Reproduce:` / `Test:`
-                line, or a fenced command block) a person can run. consult NEVER runs it.
-  UNSUPPORTED   neither: an opinion. Kept and shown, labelled, never dropped.
+  QUOTE-VERIFIED   at least one `> quoted` line matches the cited file (normalised exact match,
+                   the same matcher the debate mode uses). The text exists; whether it bears on
+                   the claim is still the reader's call.
+  SEARCH-VERIFIED  a finding about something missing: every `Searched: "<text>" in <path>` line
+                   was run by the script over files inside the repo and found nothing.
+  CHECK-PROPOSED   a check step (`Check:` / `Reproduce:` / `Test:` line, or a `Check:` with a
+                   fenced block) anyone can rerun. consult NEVER runs it.
+  OPINION          none of these. `declared` when the finding states "No evidence available:
+                   <why>"; `undeclared` (flag `format_gap`) when it states nothing.
+Opinions are kept and shown, never dropped.
 
-Flags per finding: struck quotes (a `>` quote not found in any cited file), no reasoning, no
-falsifier. The labels are written next to the answer (`NN-seat.findings.json`) and counted in
-ROUND.json; they never change a seat's verdict.
+Flags per finding: struck quotes, a search that found its text, a quote far from its cited line,
+no reasoning, no falsifier, format gap. The labels are written next to the answer
+(`NN-seat.findings.json`, with the policy) and counted in ROUND.json; they never change a seat's
+verdict.
 """
 import io
 import os
@@ -37,23 +44,65 @@ FALS = re.compile(r"^\s*[-*]?\s*\**(wrong if|falsifier|falsified if|would be wro
 FENCE = re.compile(r"^\s*(```|~~~)")
 LABEL_BULLET = re.compile(r"^[-*]\s+\**(why|reason|reasoning|because|wrong if|falsifier|"
                           r"falsified if|would be wrong if|check|reproduce|repro|test|run|"
-                          r"verify)\**\s*:", re.I)
+                          r"verify|searched|no evidence available|no evidence)\**\s*:", re.I)
+SEARCHED = re.compile(r"^\s*[-*]?\s*\**searched\**\s*:\**\s*(.*)$", re.I)
+SEARCH_BODY = re.compile(r"^([\"`\u201c])(.+?)([\"`\u201d])\s*(?:in\s+(.*))?$", re.I)
+NO_EVIDENCE = re.compile(r"^\s*[-*]?\s*\**no evidence(?: available)?\**\s*:\**\s*(.*)$", re.I)
+MIN_SEARCH = 3
+MIN_DECLARATION = 10
+MAX_SEARCH_FILES = 2000
+MAX_SEARCH_BYTES = 2000000
 MIN_QUOTE = 12
 MIN_REASONING = 40
 WINDOW = 3
 MAX_HITS = 500
 
-SUPPORTED, REPRODUCIBLE, UNSUPPORTED = "SUPPORTED", "REPRODUCIBLE", "UNSUPPORTED"
+QUOTE_VERIFIED, SEARCH_VERIFIED, CHECK_PROPOSED, OPINION = (
+    "QUOTE-VERIFIED", "SEARCH-VERIFIED", "CHECK-PROPOSED", "OPINION")
+OPINION_DECLARED, OPINION_UNDECLARED = "OPINION (declared)", "OPINION (undeclared)"
+
+# The rule in force, recorded in ROUND.json, every findings.json and the report's first line, so
+# a reader of any old round knows which rule labelled it.
+EVIDENCE_POLICY = {
+    "name": "evidence-v2",
+    "version": 2,
+    "always_on": True,
+    "rules": [
+        "every finding gives evidence or says plainly that it has none",
+        "QUOTE-VERIFIED: a '> ' quote matched the cited file (checked by script)",
+        "SEARCH-VERIFIED: a 'Searched:' line found nothing in files inside the repo (run by "
+        "script)",
+        "CHECK-PROPOSED: a check step anyone can rerun (never run by consult)",
+        "OPINION (declared): 'No evidence available: <why>'; OPINION (undeclared): a format gap",
+        "opinions are kept and shown, never dropped; labels never change a seat's verdict",
+    ],
+}
+
+
+def policy_line():
+    return ("Evidence policy %s (always on): every finding is QUOTE-VERIFIED, SEARCH-VERIFIED or "
+            "CHECK-PROPOSED, or it is flagged OPINION (declared or undeclared)."
+            % EVIDENCE_POLICY["name"])
+
+
+# Marks the clause consult appended. A brief may well contain the heading text itself (the owner
+# writing about the rule); only this marker, which nobody types, says the clause is already there.
+EVIDENCE_MARKER = "<!-- consult:evidence-clause v2 -->"
 
 EVIDENCE_CLAUSE = (
-    "\n\n## Evidence, not opinion (added by consult)\n\n"
-    "Write each finding as a numbered item with: `path:line`; the line(s) it rests on, quoted "
-    "verbatim on lines starting with `> `; `Why:` your reasoning from that quote; `Wrong if:` "
-    "what would show the finding is wrong; and, when one exists, `Check:` a command or test "
-    "anyone can rerun to confirm it. consult checks every `> ` quote against the file by script "
-    "and labels each finding SUPPORTED (a quote matched), REPRODUCIBLE (a check given, not run "
-    "by consult) or UNSUPPORTED (opinion). Findings are never dropped, only labelled. "
-    "\"findings: 0\" is a fine answer.\n")
+    "\n\n" + EVIDENCE_MARKER + "\n## Evidence, not opinion (added by consult)\n\n"
+    "Every claim needs evidence, opinions included. Write each finding as a numbered item with "
+    "`path:line` and at least one of:\n"
+    "- the line(s) it rests on, quoted verbatim on lines starting with `> ` (labelled "
+    "QUOTE-VERIFIED when the script finds the quote in the file);\n"
+    "- for something MISSING, `Searched: \"<exact text>\" in <path or folder>` (labelled "
+    "SEARCH-VERIFIED when the script runs that search and finds nothing);\n"
+    "- `Check:` a command or test anyone can rerun (labelled CHECK-PROPOSED; consult never runs "
+    "it).\n"
+    "Add `Why:` your reasoning and `Wrong if:` what would show the finding is wrong. When you "
+    "have no evidence, say so: `No evidence available: <why>`; the finding is then flagged "
+    "OPINION (declared). A finding with neither is flagged OPINION (undeclared). Findings are "
+    "never dropped, only labelled. \"findings: 0\" is a fine answer.\n")
 
 
 def ensure_evidence_clause(brief_path):
@@ -63,7 +112,7 @@ def ensure_evidence_clause(brief_path):
             body = fh.read()
     except OSError:
         return False
-    if "## Evidence, not opinion" in body:
+    if EVIDENCE_MARKER in body:
         return False
     with io.open(brief_path, "a", encoding="utf-8", newline="") as fh:
         fh.write(EVIDENCE_CLAUSE)
@@ -123,6 +172,36 @@ class _Files(object):
         self.repo = os.path.abspath(repo) if repo else None
         self.named = [os.path.abspath(p) for p in named or () if os.path.isfile(p)]
         self.cache = {}
+
+    def inside(self, rel):
+        """Files to search for `rel`: a file or a folder INSIDE the repo, or a file the brief
+        named. Never a path outside them: a seat's text must not make consult read the disk."""
+        rel = rel.replace("\\", "/").strip()
+        while rel.startswith("./"):
+            rel = rel[2:]
+        if self.repo and not os.path.isabs(rel):
+            p = os.path.abspath(os.path.join(self.repo, rel))
+            if (p == self.repo or p.startswith(self.repo + os.sep)) and os.path.exists(p):
+                if os.path.isfile(p):
+                    return [p]
+                out = []
+                for d, dirs, fs in os.walk(p):
+                    dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+                    for f in sorted(fs):
+                        out.append(os.path.join(d, f))
+                        if len(out) >= MAX_SEARCH_FILES:
+                            return out
+                return out
+        for n in self.named:
+            if n.replace("\\", "/").endswith("/" + rel) or os.path.basename(n) == rel \
+                    or os.path.abspath(rel) == n:
+                return [n]
+        return None
+
+    def rel_of(self, path):
+        if self.repo and path.startswith(self.repo + os.sep):
+            return os.path.relpath(path, self.repo).replace("\\", "/")
+        return path.replace("\\", "/")
 
     def resolve(self, rel):
         rel = rel.replace("\\", "/")
@@ -200,6 +279,71 @@ def _repro_step(lines):
             if nxt and FENCE.match(nxt[0][0]):
                 return True
     return False
+
+
+def _text_file(path):
+    try:
+        if os.path.getsize(path) > MAX_SEARCH_BYTES:
+            return None
+        with io.open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    if b"\0" in raw[:4096]:
+        return None          # binary: not searched, and not counted as searched
+    return raw.decode("utf-8", errors="replace")
+
+
+_TRAIL = re.compile(r"\s*(?:(?:--|\u2013|\u2014|->|\u2192|:|;)\s*.*|\s+(?:found|returns?|"
+                    r"gives?|with)\b.*)$", re.I)
+
+
+def _search_paths(spec):
+    spec = _TRAIL.sub("", spec or "").strip()
+    toks = [t.strip("`\"'*()[]").rstrip(".,;:") or t for t in re.split(r"[,\s]+", spec) if t]
+    return [t for t in toks if t and t.lower() not in ("and", "or", "in", "the", "files")]
+
+
+def run_search(line, files):
+    """One `Searched:` line, run by the script: literal text, normalised like a quote, over the
+    named files or folders inside the repo. Verified only when every named place resolves and
+    none holds the text."""
+    m = SEARCH_BODY.match(line.strip())
+    if not m:
+        return {"text": line.strip()[:200], "status": "struck", "hits": None, "files": [],
+                "reason": 'write it as Searched: "<exact text>" in <path or folder>'}
+    needle = D.norm(m.group(2))
+    rec = {"text": m.group(2)[:200], "files": [], "hits": 0}
+    if len(needle) < MIN_SEARCH:
+        return dict(rec, status="struck", hits=None,
+                    reason="search text shorter than %d characters" % MIN_SEARCH)
+    places = _search_paths(m.group(4))
+    if not places:
+        return dict(rec, status="struck", hits=None, reason="no file or folder named to search")
+    first = None
+    for place in places:
+        found = files.inside(place)
+        if not found:
+            return dict(rec, status="struck", hits=None,
+                        reason="%s is not a file or folder inside the repo" % place)
+        for p in found:
+            text = _text_file(p)
+            if text is None:
+                continue
+            rec["files"].append(files.rel_of(p))
+            hay, starts = D._norm_index(text.splitlines())
+            i = hay.find(needle)
+            while i != -1:
+                rec["hits"] += 1
+                if first is None:
+                    first = (files.rel_of(p), D._line_at(starts, i))
+                i = hay.find(needle, i + 1)
+    if not rec["files"]:
+        return dict(rec, status="struck", hits=None, reason="no text file to search")
+    if rec["hits"]:
+        return dict(rec, status="struck", reason="found %d time(s), first at %s:%d"
+                    % (rec["hits"], first[0], first[1]))
+    return dict(rec, status="verified", reason="")
 
 
 def _split_stacked(quotes, paths, files):
@@ -291,18 +435,44 @@ def assess_finding(block, files):
                             "reason": "found at line %d, not near any cited line" % h
                             if far else ""})
     lines = [ln for ln, inf in fl if not inf]
+    searches = [run_search(SEARCHED.match(ln).group(1), files) for ln in lines
+                if SEARCHED.match(ln)]
+    decl = None
+    for ln in lines:
+        mm = NO_EVIDENCE.match(ln)
+        if mm:
+            val = mm.group(1).strip()
+            if len(val) >= MIN_DECLARATION and not NO_STEP.match(val):
+                decl = val[:300]
+                break
     repro = _repro_step(fl)
     why = [WHY.match(ln).group(2) for ln in lines if WHY.match(ln)]
     prose = re.sub(r"\s+", " ", " ".join(
-        ln for ln in body if not (REPRO.match(ln) or FALS.match(ln)))).strip()
+        ln for ln in body if not (REPRO.match(ln) or FALS.match(ln) or SEARCHED.match(ln)
+                                  or NO_EVIDENCE.match(ln)))).strip()
     reasoning_ok = bool(why and len(" ".join(why).strip()) >= MIN_REASONING) or \
         len(prose) >= MIN_REASONING * 2
     falsifier = any(FALS.match(ln) for ln in lines)
     ok_quotes = [c for c in checked if c["status"] == "verified"]
-    label = SUPPORTED if ok_quotes else (REPRODUCIBLE if repro else UNSUPPORTED)
+    search_ok = bool(searches) and all(x["status"] == "verified" for x in searches)
+    if ok_quotes:
+        label = QUOTE_VERIFIED
+    elif search_ok:
+        label = SEARCH_VERIFIED
+    elif repro:
+        label = CHECK_PROPOSED
+    else:
+        label = OPINION
+    opinion = None if label != OPINION else ("declared" if decl else "undeclared")
     flags = []
     if any(c["status"] == "struck" for c in checked):
         flags.append("struck_quote")
+    if any(x["status"] == "struck" and x.get("hits") for x in searches):
+        flags.append("search_found_hits")
+    elif any(x["status"] == "struck" for x in searches):
+        flags.append("search_struck")
+    if opinion == "undeclared":
+        flags.append("format_gap")
     if any(c.get("far") for c in ok_quotes):
         flags.append("quote_far_from_cited_line")
     if not reasoning_ok:
@@ -310,29 +480,41 @@ def assess_finding(block, files):
     if not falsifier:
         flags.append("no_falsifier")
     head = lines[0].strip() if lines else ""
-    return {"label": label, "flags": flags, "head": head[:200],
+    return {"label": label, "opinion": opinion,
+            "no_evidence_reason": decl if opinion == "declared" else None,
+            "flags": flags, "head": head[:200],
             "refs": [("%s:%d" % (r, lo)) + ("-%d" % hi if hi != lo else "")
-                     for r, lo, hi in refs], "quotes": checked,
+                     for r, lo, hi in refs], "quotes": checked, "searches": searches,
             "reproduction_step": repro, "reproduction_run_by_consult": False}
 
 
 def analyze(text, repo=None, named=()):
     files = _Files(repo, named)
     out = [assess_finding(b, files) for b in split_findings(text)]
-    counts = {SUPPORTED: 0, REPRODUCIBLE: 0, UNSUPPORTED: 0}
+    counts = {QUOTE_VERIFIED: 0, SEARCH_VERIFIED: 0, CHECK_PROPOSED: 0, OPINION_DECLARED: 0,
+              OPINION_UNDECLARED: 0}
     for f in out:
-        counts[f["label"]] += 1
+        if f["label"] == OPINION:
+            counts[OPINION_DECLARED if f["opinion"] == "declared" else OPINION_UNDECLARED] += 1
+        else:
+            counts[f["label"]] += 1
     flagged = {k: sum(1 for f in out if k in f["flags"])
-               for k in ("struck_quote", "quote_far_from_cited_line", "no_reasoning",
-                         "no_falsifier")}
-    return {"findings": out, "counts": counts, "flags": flagged, "total": len(out)}
+               for k in ("struck_quote", "search_found_hits", "search_struck",
+                         "quote_far_from_cited_line", "no_reasoning", "no_falsifier",
+                         "format_gap")}
+    return {"policy": dict(EVIDENCE_POLICY), "findings": out, "counts": counts,
+            "flags": flagged, "total": len(out)}
 
 
 def summary_line(res):
     c = res["counts"]
-    line = ("%d finding(s): %d supported by a verified quote, %d reproducible (step given, not "
-            "run), %d UNSUPPORTED (opinion)" % (res["total"], c[SUPPORTED], c[REPRODUCIBLE],
-                                                c[UNSUPPORTED]))
+    line = ("%d finding(s): %d QUOTE-VERIFIED, %d SEARCH-VERIFIED (absence confirmed by search), "
+            "%d CHECK-PROPOSED (not run), %d OPINION (declared), %d OPINION (undeclared: format "
+            "gap)" % (res["total"], c[QUOTE_VERIFIED], c[SEARCH_VERIFIED], c[CHECK_PROPOSED],
+                      c[OPINION_DECLARED], c[OPINION_UNDECLARED]))
     if res["flags"].get("struck_quote"):
         line += "; %d with a struck (unverified) quote" % res["flags"]["struck_quote"]
+    if res["flags"].get("search_found_hits"):
+        line += "; %d whose search found the text it said was missing" % \
+            res["flags"]["search_found_hits"]
     return line
