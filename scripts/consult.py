@@ -1455,7 +1455,8 @@ def _wait_proc(proc, stdin_text, timeout):
         # Like communicate(timeout): the run is over when the process has exited AND its
         # pipes are closed; a grandchild still holding them is still part of the run.
         proc.wait(timeout=timeout)
-        if not drained(deadline):
+        # a short grace even at the deadline: the last bytes may still be on their way
+        if not drained(max(deadline, time.monotonic() + 2)):
             raise subprocess.TimeoutExpired(proc.args, timeout)
         timed_out, rc = False, proc.returncode
     except subprocess.TimeoutExpired:
