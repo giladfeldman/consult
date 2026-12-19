@@ -266,7 +266,8 @@ def _stub_round(tmp_path, monkeypatch, answer, brief_text="# Review stats.py\n")
         "ok": True, "seconds": 0.1, "reason": "stub"})
     seen = []
 
-    def seat(cfg_, name, brief_, nonce, repo=None, challenge=None, extra_read_dirs=None):
+    def seat(cfg_, name, brief_, nonce, repo=None, challenge=None, extra_read_dirs=None,
+             **_kw):
         seen.append(io.open(brief_, encoding="utf-8").read())
         return {"seat": name, "provider": cfg_["seats"][name]["provider"], "display": name,
                 "verdict": V.OK, "reason": "", "text": answer, "chars": len(answer),

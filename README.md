@@ -77,7 +77,8 @@ not as a fact: models are often wrong in both directions.
 3. Runs each model's own tool in its read-only mode, with the brief and a hidden token, in parallel.
 4. Checks every answer: not empty, not a refusal or a usage-limit message, the token repeated, and
    (with `--repo`) quotes of lines from the reviewed files that match the files. Each model gets its
-   own token and its own lines to quote, and must reproduce more than half of them.
+   own token and its own lines to quote, and must reproduce more than half of them. A retried seat
+   gets a new token and new lines. The planted brief names the engine version that graded it.
 
    **What `OK` means.** An `OK` answer passed these checks; it does not mean the review is right.
    Each answer's `proof` field in `ROUND.json` says what the `OK` rests on: quoted lines from the

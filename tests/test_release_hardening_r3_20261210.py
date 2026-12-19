@@ -55,7 +55,8 @@ def test_each_seat_gets_its_own_quotes(tmp_path, monkeypatch):
     _stub_probe(monkeypatch)
     seen = {}
 
-    def seat(cfg_, name, brief_, nonce, repo=None, challenge=None, extra_read_dirs=None):
+    def seat(cfg_, name, brief_, nonce, repo=None, challenge=None, extra_read_dirs=None,
+             **_kw):
         seen[name] = challenge
         return {"seat": name, "provider": cfg_["seats"][name]["provider"], "display": name,
                 "verdict": V.CRASHED, "reason": "stub", "text": "", "chars": 0,

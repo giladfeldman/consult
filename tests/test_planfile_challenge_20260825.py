@@ -398,7 +398,8 @@ def test_skill_md_documents_every_suite_and_the_real_guard_count():
                  errors="replace").read()
     line = [l for l in sh.splitlines() if l.strip().startswith("--all)")]
     assert line, "mutate.sh has no --all selector"
-    ids = re.findall(r"\b[A-Z]\d+\b", line[0])
+    # Multi-letter ids too (EV1, DV1, CB1): `[A-Z]\d+` counted none of them.
+    ids = re.findall(r"\b[A-Z]+\d+\b", line[0])
     assert len(ids) == len(set(ids)), "--all lists a mutation twice: %s" % (
         sorted({i for i in ids if ids.count(i) > 1}),)
     claimed = re.search(r"break each of the (\d+) guards", skill)

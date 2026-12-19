@@ -22,9 +22,13 @@ import validate_output as V
 
 CODEX = {"cli": "codex", "provider": "openai"}
 
-# What Sol's stderr looked like: codex echoing a command and the source it printed.
+# What Sol's stderr looked like: codex echoing a command and the source it printed. Since 1.2 the
+# body of a block that starts with codex's own `exec` line is removed before refusals are read
+# (validate_output.strip_tool_echo), so that shape is never QUOTA at any exit. These tests are about
+# the KILL rule, so they use an echo the stripper cannot recognise (no `exec` line): the control
+# below shows it still reads as QUOTA at an ordinary exit, and the kill rule is what changes that.
 ECHOED_SOURCE = (
-    "exec\nbash -lc 'sed -n 1,80p src/client.py'\n"
+    "bash -lc 'sed -n 1,80p src/client.py'\n"
     "    if resp.status_code == 429:\n"
     "        raise TooManyRequests(resp)\n"
     "    return resp.json()\n")

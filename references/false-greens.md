@@ -24,11 +24,17 @@ over-matches turns a real review into a false refusal.
    the prompt text. A token in the prompt can be echoed by a model that never opened the file. A
    shared token cannot say which seat produced a plan file, so a recovered file must carry that seat's
    token.
-4. **Quoted lines** (with `--repo`). Two lines picked at random from the files under review must
-   come back verbatim. A fabricator that cites real function names with invented line numbers cannot
-   produce them. This outranks every judgement about what a review "looks like": a refusal cannot
-   quote a file it refused to open. Without `--repo` there is no such proof and the weaker
-   shape-based rules apply, and the round says so.
+4. **Quoted lines** (with `--repo`). Up to three lines picked at random from the files the brief
+   names must come back verbatim, more than half of them. A fabricator that cites real function
+   names with invented line numbers cannot produce them. This outranks every judgement about what a
+   review "looks like": a refusal cannot quote a file it refused to open. Without `--repo` there is
+   no such proof and the weaker shape-based rules apply, and the round says so. Never planted: a
+   line already in the brief, licence text (a model can recite it), a line two files share, a second
+   file with the same content, and any file named for keys, tokens, passwords, secrets or
+   credentials (a seat rightly balks at quoting `keys.ts`). Each planted line is matched against its
+   own span of the answer, so one quote never counts twice. Invisible characters (a byte-order mark,
+   zero-width spaces) are ignored on both sides. A seat asked for one line, or none, is labelled
+   `challenge_coverage: insufficient` or `none` in `ROUND.json`.
 5. **Prompt echo.** Chunks of our own prompt are removed from the answer before the checks, and an
    answer that is mostly the brief handed back is refused.
 6. **The seat's own statement of coverage** (`NOT_REVIEWED`, `PARTIAL_REVIEW`) outranks proof of
@@ -51,6 +57,16 @@ nothing else. Known chatter is stripped; if nothing is left the answer is empty.
 **The prompt never arrived.** A 77 KB prompt on stdin gave Claude warnings only; as an argument it
 failed at about 70 KB with `Argument list too long` (measured 2026-08-21). Seats get a one-line
 pointer to the brief file. `claude -p` also hangs if stdin is an open empty pipe; consult closes it.
+
+**A refusal string the seat only read.** Codex echoes every command it runs, and that command's
+output, into stderr. A diff that quoted `out of usage` once filed a seat QUOTA when the run had ended
+on `model is at capacity`. Refusals are read only from the tool's own lines: the brief's lines and
+the body of each echoed command are removed first.
+
+**A complete answer that is not a list.** An answer that opens with one narration sentence and then
+gives item verdicts with `file, section` citations or `> ` quoted evidence, or a complete markdown
+table, is an answer: a cited section, a quoted line and a table count as structure, as `file:line`
+does.
 
 **Findings swallowed, narration kept.** One seat ran 636 s and spent about 35,000 output tokens, yet
 its text was only "I'll read the brief first...". A shell like this is `NARRATION_ONLY`: no
