@@ -25,6 +25,42 @@
 - `dev/live_kill_check.ps1`: a live, headless check on Windows that a seat that runs past its time
   limit is stopped together with every process it started.
 - Install matrix updated for this release (`tests/matrix/results.md`).
+- Installers: when the new copy cannot be moved into place after the old one went to the
+  backups, the old one is put back (or, if something else took the name meanwhile, the installer
+  prints where the old one is) and the real reason is printed. The move into place is one
+  no-merge rename, so a folder that appears at that moment is never written into.
+- Installers: a backup folder name taken by someone else between the check and its creation no
+  longer stops `install.ps1` with an error.
+- Installers: the `CONSULT_TEST_TAKE_TARGET` test hook is gone from both installers; the tests
+  inject that failure themselves.
+- Installers: "opencode: uses the copy above" is printed only when that copy was really
+  installed; otherwise OpenCode is reported NOT INSTALLED.
+- Installers: a missing Python 3.9+ is now exit code 3 (was 0), and the "Restart the agent" line
+  is not printed.
+- Installers behave alike: `install.sh` accepts agent names in any case and never expands `*` in
+  `--agents`; `install.ps1` accepts names separated by spaces; both record a relative `--home` /
+  `-HomeDir` as an absolute `SKILL_DIR`; `install.ps1` counts hidden files and empty folders as a
+  change; `install.sh` treats a dangling link at the target as a different skill, not a race.
+- Windows: the Claude auth-status probe and `model_drift.py --probe-next` start a `.cmd`/`.ps1`
+  shim through the same PowerShell launcher as a round (an npm-installed `.ps1`-only CLI failed
+  the probe as "not signed in").
+- `model_drift.py --probe-next` resolves Codex the way a round does (`path_hint` included) and
+  asks for consent whatever runner it is given.
+- A timed-out seat keeps what it wrote even when a process it started still holds the output
+  pipe open (it was discarded); the report says the pipe was still open.
+- Windows: a timed-out seat's process tree kill is confirmed, not assumed. After the job
+  termination consult checks that the job is empty and stops any process still in it; the
+  taskkill fallback takes a handle to every descendant first, checks taskkill's exit code and
+  stops what is still running. Anything that could not be stopped is named in the seat's stderr.
+- SKILL.md tells the agent to write every round's brief to a new file: in a clean-install test an
+  agent reused the earlier path and the earlier brief was sent.
+- Windows launcher matrix (`dev/launcher_matrix.py`, results in `tests/matrix/results.md`):
+  `.exe`, `.cmd` and `.ps1` stubs, arguments with spaces, accents and `% & ^ "`, UTF-8 stdin and
+  stderr with exit 0, run headless through consult's own launcher. Known limits it found, each
+  logged to fix: cmd.exe re-parses `% & ^ "` in a `.cmd` shim's arguments; Windows PowerShell 5.1
+  drops embedded double quotes when a `.ps1` shim calls its program; stdin through a shim arrives
+  with CRLF line endings and one extra newline. PowerShell 7 was not run (not installed, and
+  consult always starts Windows PowerShell).
 
 ## 1.1.0 - 2026-12-18
 

@@ -7,6 +7,10 @@ command line. Seats receive a one-line pointer to the file's absolute path (Code
 stdin, see [seats.md](seats.md)). The brief may live inside `--out-dir`; consult works from a scratch
 copy and leaves your original in place.
 
+Use a new file for every round (and a new `--out-dir`). An agent that writes round 2's brief over
+round 1's path, and whose write does not land, sends round 1's brief again with nothing to say so;
+this happened in a clean-install test.
+
 consult plants a per-seat token in its copy of the brief, so the token appears only in the file the
 seat must open. If you pass `--repo`, it also plants two lines (45 to 400 characters) taken at random from the
 files under review and asks for them back verbatim. See [false-greens.md](false-greens.md).

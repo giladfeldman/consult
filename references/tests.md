@@ -96,8 +96,22 @@ suite on disk is listed here (a test checks that the list is complete):
 - `test_effort_20261102.py` - reasoning-effort flags
 - `test_google_cli_forbidden_20261112.py` - Google CLIs are refused
 - `test_install.py` - the installers (Linux/macOS shell and Windows PowerShell)
+- `test_install_hardening_20261219.py` - 1.2 installer fixes, every failure injected from the test
+  side: the previous copy put back when the new one cannot be moved into place, a name taken at
+  the move never nested into (even for a moment) and the backup path named, a backup name taken
+  between check and create, no environment-variable hook in the shipped installers, OpenCode
+  pointed only at a copy that landed, exit 3 without Python, and the two installers agreeing on
+  agent names, globs, a relative home, empty folders, hidden files and a dangling link; SKILL.md's
+  one-new-brief-file-per-round rule
+- `test_launch_kill_20261219.py` - 1.2: every seat launch (round, PONG probe, auth-status probe,
+  model_drift) through the one launcher that runs .cmd/.ps1/.bat shims through PowerShell;
+  model_drift resolving codex as a seat and asking consent for any runner; output written before
+  a timeout kept when a pipe never closes; a Windows tree kill confirmed (job and taskkill paths)
+  and what could not be stopped reported
+- `dev/launcher_matrix.py` (a dev script, not a suite) - the Windows launcher matrix; its last
+  run is recorded in `tests/matrix/results.md`
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 273 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 298 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

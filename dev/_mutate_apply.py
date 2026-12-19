@@ -320,7 +320,8 @@ MUTATIONS = {
     # H13 Ctrl-C leaves the seat's tool running
     "H13": [('    except BaseException:\n        # Ctrl-C', '    except ValueError:\n        # Ctrl-C')],
     # H14 the drift probe runs codex with this process's whole environment
-    "H14": [('                           check=False, env=env)', '                           check=False)')],
+    "H14": [('        run_env = consult.env_for_cwd(seat or {}, dict(env or {}), cwd)',
+             '        run_env = dict(os.environ)')],
     # H15 a stripped PWD is put back for a PWD seat
     "H15": [('    if "PWD" in stripped:\n        return env', '    if False:\n        return env')],
     # --- the third release review, 2026-12-10 (test_release_hardening_r3_20261210.py) -----
@@ -361,7 +362,7 @@ MUTATIONS = {
     # J16 the manifest drops proof and warnings
     "J16": [('                    "stderr_warning", "exit_warning", "stream_errors", "proof",', '                    "stderr_warning",')],
     # J17 the drift probe contacts a seat without consent (model_drift.py)
-    "J17": [('            if not consult.consented(cfg, n):', '            if False:')],
+    "J17": [('        if not may_contact(cfg, n):', '        if False:')],
     # J19 a seat that says it did not review is filed as a missed challenge, not in its words
     "J19": [('        if _said:\n', '        if False:\n')],
     # J18 the drift probe lends the first seat's environment to every seat (model_drift.py)
@@ -697,9 +698,72 @@ MUTATIONS = {
     "I2": [('    return "\\n".join(ln for ln in stderr.splitlines() if ln.strip() not in ours)', '    return ""')],
     # ---- v1.1 Windows job object (tests/test_job_kill_20261218.py)
     # O1  a timeout falls back to the slow taskkill tree walk
-    "O1": [('            if _win_api()[0].TerminateJobObject(job, 1):', '            if False:')],
+    "O1": [('            if k32.TerminateJobObject(job, 1):', '            if False:')],
     # O2  a child that cannot be resumed is waited on instead of reported
     "O2": [('                return "", "consult: cannot start %s (%s)" % (argv[0], e), 127, False', '                pass')],
+    # ---- 1.2 installers (tests/test_install_hardening_20261219.py); IA1-IA8 and IA16 install.sh, IA9-IA15 install.ps1
+    # IA1  the previous copy is not put back when the move into place fails
+    "IA1": [('      if [ ! -e "$target" ] && [ ! -L "$target" ] && move_no_merge "$backup/$NAME" "$target"; then',
+             '      if false; then')],
+    # IA2  the final move may nest the copy inside a folder that appeared
+    "IA2": [('  move_no_merge() { mv -T -- "$1" "$2"; }', '  move_no_merge() { mv -- "$1" "$2"; }')],
+    # IA3  OpenCode is told to use a copy that was not installed
+    "IA3": [('  if [ "$SHARED" -eq 1 ]; then', '  if has claude || has codex; then')],
+    # IA4  Python missing exits 0
+    "IA4": [('if [ "$py_ok" -eq 0 ]; then exit 3; fi', ':')],
+    # IA5  a glob in --agents is expanded against the current folder
+    "IA5": [("set -f   # '*' or '?' in --agents", "# '*' or '?' in --agents")],
+    # IA6  agent names are case-sensitive again
+    "IA6": [("  a=\"$(printf '%s' \"$a\" | tr '[:upper:]' '[:lower:]')\"", '  :')],
+    # IA7  a relative --home stays relative in SKILL_DIR
+    "IA7": [('  *) HOME_DIR="$PWD/$HOME_DIR" ;;', '  *) ;;')],
+    # IA8  a dangling link at the target reads as "appeared while installing"
+    "IA8": [('  if [ -e "$target" ] || [ -L "$target" ]; then   # a dangling link',
+             '  if [ -e "$target" ]; then   # a dangling link')],
+    # IA9  install.ps1 does not put the previous copy back
+    "IA9": [('                try { [System.IO.Directory]::Move($moved, $target); $back = $true } catch { }',
+             '                $back = $false')],
+    # IA10 install.ps1 aborts when the backup name is taken between check and create
+    "IA10": [('                $tries++\n', '                throw\n')],
+    # IA11 install.ps1 tells OpenCode to use a copy that was not installed
+    "IA11": [('    if ($shared) {', "    if (($Agents -contains 'claude') -or ($Agents -contains 'codex')) {")],
+    # IA12 install.ps1 exits 0 without Python
+    "IA12": [('if (-not $pyOk) { exit 3 }', '')],
+    # IA13 install.ps1 splits agent names on commas only
+    "IA13": [("$_ -split '[,\\s]+'", "$_ -split ','")],
+    # IA14 install.ps1 records a relative -HomeDir as given
+    "IA14": [('    $HomeDir = Join-Path (Get-Location -PSProvider FileSystem).ProviderPath $HomeDir',
+              '    $HomeDir = $HomeDir')],
+    # IA15 install.ps1 ignores hidden files and empty folders when comparing
+    "IA15": [('    $items = Get-ChildItem -LiteralPath $dir -Recurse -Force |',
+              '    $items = Get-ChildItem -LiteralPath $dir -Recurse -File |')],
+    # IA16 install.sh hides why the move into place failed
+    "IA16": [('${why:-unknown error}', 'unknown error')],
+    # ---- 1.2 launchers and tree kill (tests/test_launch_kill_20261219.py); LA1-LA6 consult.py, LA7-LA9 model_drift.py
+    # LA1  the one launcher no longer routes shims through PowerShell
+    "LA1": [('    if needs_powershell(argv[0]):\n        if stdin_text is None:',
+             '    if False:\n        if stdin_text is None:')],
+    # LA2  auth status hands a shim straight to the OS again
+    "LA2": [('    out, err, rc, to = launch_seat([binpath, "auth", "status"], tempfile.gettempdir(), 60, env)',
+             '    out, err, rc, to = _run_bash_seat([binpath, "auth", "status"], tempfile.gettempdir(), 60, env, stdin_text="")')],
+    # LA3  pipes are read to EOF in one call: a pipe that never closes keeps nothing
+    "LA3": [('    read = getattr(stream, "read1", None) or stream.read',
+             '    read = lambda n: stream.read()  # noqa: E731')],
+    # LA4  a job termination is taken as complete without asking the job
+    "LA4": [('                deadline = time.monotonic() + 3\n', '                return []\n')],
+    # LA5  the taskkill fallback takes no handles to the descendants first
+    "LA5": [('            handles = _win_descendants(proc)', '            handles = []')],
+    # LA6  processes left running after a kill are not reported
+    "LA6": [('        if left:\n            note +=', '        if False:\n            note +=')],
+    # LA7  a caller-supplied drift runner skips the consent check
+    "LA7": [('    may_contact = consented or consult.consented',
+             '    may_contact = consented or (consult.consented if runner is None else (lambda c, n: True))')],
+    # LA8  the drift probe resolves codex on its own again
+    "LA8": [('            exe, _how = consult.seat_binary(cfg, n)',
+             '            exe = __import__("shutil").which(s_["cli"])')],
+    # LA9  the drift probe starts codex without the shim launcher
+    "LA9": [('        out, err, rc, timed_out = consult.launch_seat(',
+             '        out, err, rc, timed_out = consult._run_bash_seat(')],
 }
 
 

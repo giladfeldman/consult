@@ -40,7 +40,9 @@ provider are "a second model", never "independent vendors".
 
 ## How to run one
 
-1. **Write the brief to a file.** Say what to review, name the files by path, ask for each finding as
+1. **Write the brief to a NEW file for every round** (for example `brief-<topic>-2.md` for the
+   second), never to a path an earlier round used: if that write does not land, consult sends the
+   earlier brief and nothing says so. Say what to review, name the files by path, ask for each finding as
    `file:line` with the line quoted, and say "findings: 0" is a fine answer. The brief is most of the
    yield: [references/brief-craft.md](references/brief-craft.md).
 2. **Do not change the files while it runs.** A moving tree is reviewing code that no longer exists.

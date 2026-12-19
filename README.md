@@ -49,7 +49,10 @@ cd consult
 bash install.sh
 ```
 
-It finds which agents you have, copies the skill to each, and lists the model tools it found.
+It finds which agents you have, copies the skill to each, and lists the model tools it found. It
+exits 0 when everything is in place, 1 when an agent's copy could not be installed (it says why;
+an earlier copy is put back or its backup folder is named), and 3 when the skill is installed but
+Python 3.9 or newer was not found.
 
 **5. Restart your agent** and ask, for example:
 

@@ -265,16 +265,13 @@ def test_the_drift_probe_runs_codex_in_the_seats_clean_environment(monkeypatch):
     monkeypatch.setenv("CONSULT_UNRELATED_SECRET", "should-not-pass")
     seen = {}
 
-    class R:
-        returncode, stdout, stderr = 1, "", "model not supported"
-
-    def fake_run(argv, **kw):
-        seen["env"] = kw.get("env")
-        return R()
-    monkeypatch.setattr(MD.shutil if hasattr(MD, "shutil") else __import__("shutil"),
-                        "which", lambda n: "codex")
-    import subprocess
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    def fake_launch(argv, cwd, timeout, env, stdin_text=None):
+        seen["env"] = env
+        return "", "model not supported", 1, False
+    # The drift probe starts codex through consult's own launcher (1.2): stub both the
+    # resolver and the launcher, so no real CLI can ever start from this test.
+    monkeypatch.setattr(C, "seat_binary", lambda cfg_, n: ("codex", "python-which"))
+    monkeypatch.setattr(C, "launch_seat", fake_launch)
     cfg = _cfg()
     MD.probe_next(cfg)
     assert seen.get("env") is not None, "codex ran with this process's whole environment"
@@ -289,7 +286,8 @@ def test_an_interrupted_wait_stops_the_seat_tool(monkeypatch):
 
     def boom(self, *a, **k):
         raise KeyboardInterrupt
-    monkeypatch.setattr(subprocess.Popen, "communicate", boom)
+    # 1.2: the wait is Popen.wait plus reader threads (communicate kept nothing on a timeout)
+    monkeypatch.setattr(subprocess.Popen, "wait", boom)
     import sys
     with pytest.raises(KeyboardInterrupt):
         C._run_proc([sys.executable, "-c", "import time; time.sleep(30)"], ".", 60, dict(os.environ))
