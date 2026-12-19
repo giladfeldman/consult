@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 - unreleased
+## 1.2.0 - 2026-12-20
 
 - **Cross-model review of 1.2 (Sonnet, 2026-12-20), fixed before release.** Exit 6 is judged on
   the lines each answer was graded against, not the first draw (a transient retry draws new ones
