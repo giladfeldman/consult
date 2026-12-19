@@ -372,7 +372,7 @@ def assess_finding(block, files):
             continue      # fenced text is neither checked nor counted: it is not a quote
         m = QUOTE_LINE.match(ln)
         if m:
-            cur_q.append(m.group(1))
+            cur_q.append(D.unwrap_code(m.group(1)))
             continue
         if cur_q:
             quotes.append(cur_q)

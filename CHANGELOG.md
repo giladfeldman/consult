@@ -25,6 +25,14 @@
 - `dev/live_kill_check.ps1`: a live, headless check on Windows that a seat that runs past its time
   limit is stopped together with every process it started.
 - Install matrix updated for this release (`tests/matrix/results.md`).
+- A quote wrapped in backticks (`` > `code` ``) is checked as the code inside. Before, the backticks
+  were compared too, so a real, verbatim quote was struck and its finding labelled an opinion
+  (found by the seeded-defect measurement; fixed for rounds and debates alike).
+- Measured: what the evidence rule costs, on two seeded-defect files, 16 Sonnet runs with and
+  without it (README, "What the rule costs"; harness and per-run results in `dev/measure/`).
+- `model_drift.py --scan` reads a skip list from the config (`"model_drift": {"skip": [globs]}`), so
+  folders that keep history (lessons, handoffs, run folders) can be left out; a malformed list is
+  refused, not ignored.
 
 ## 1.1.0 - 2026-12-18
 

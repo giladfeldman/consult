@@ -186,6 +186,42 @@ That was one run of one model on one brief, measured in 1.1. It shows the models
 format; it does not show the findings got better, and it does not show whether the 4 fewer
 findings were real ones lost.
 
+### What the rule costs: a seeded-defect test (measured for 1.2)
+
+To check whether the evidence rule makes a model miss defects, we planted defects in two small
+Python files with a written specification, and had Sonnet review each file many times. Half the
+runs had the rule's request in the brief; in the other half it was removed. The two kinds of run
+alternated. The harness, the files and the answer keys are in `dev/measure/`.
+
+- **Easy file:** 8 defects (4 of them omissions: something the specification requires that the code
+  never does). 3 runs with the rule, 3 without.
+- **Hard file:** 7 subtler defects (2 omissions), plus 5 pieces of correct code that look suspicious,
+  to catch false alarms. 5 runs with the rule, 5 without.
+
+| | with the rule | without it |
+|---|---|---|
+| planted defects found, easy file | 24 of 24 | 24 of 24 |
+| planted defects found, hard file | 35 of 35 | 35 of 35 |
+| omissions found (both files) | 22 of 22 | 22 of 22 |
+| findings that flagged correct code | 0 | 0 |
+| findings backed by a quote the script verified | 60 of 63 (95%) | 21 of 73 (29%) |
+| findings with no evidence and no "No evidence available" line | 2 | 52 |
+| average answer length | 3,898 characters | 2,603 characters (with is 50% longer) |
+| average seat time | 48 seconds | 47 seconds |
+
+The request adds 921 characters to each brief. In this test the rule cost no defects and
+created no false alarms. What it changed was whether a reader can check each finding: with the
+rule, almost every finding came with a verified line from the file; without it, most did not.
+
+Limits: one model (Sonnet), two small files, 16 runs in all. Both kinds of run found every
+planted defect, so the test could not show a smaller loss than that. The automatic scorer missed
+one finding that cited a line range without the file name; it was matched by hand and is counted
+above. Seven findings matched no planted defect. Read by hand, none flagged correct code: three
+said that a refund adding an audit entry is not in the specification (a real ambiguity in it), three
+were notes saying a method complies, and one followed from a planted defect. The test also found
+a bug in the labeller itself: a quote wrapped in backticks was treated as not found. It was fixed
+before the numbers above were computed (each run's original label file is kept).
+
 ## Debate mode (new in 1.1)
 
 When models disagree about what a source says, `consult debate` makes them argue **from the

@@ -1,0 +1,13 @@
+{
+  "_comment": "Answer key for the seeded-defect measurement. Kept OUTSIDE fixture/, so no seat can read it. Spans are ledger.py line ranges; keywords are a fallback for findings that cite no line.",
+  "defects": {
+    "D1-discount":   {"kind": "commission", "span": [5, 6],   "keywords": ["1 - discount", "discount)"]},
+    "D2-add-negative": {"kind": "omission", "span": [14, 16], "keywords": ["negative", "zero", "add_stock"]},
+    "D3-last-unit":  {"kind": "commission", "span": [18, 23], "keywords": [">=", "last unit"]},
+    "D4-remove-missing": {"kind": "omission", "span": [25, 27], "keywords": ["KeyError", "remove"]},
+    "D5-page-slice": {"kind": "commission", "span": [29, 32], "keywords": ["size - 1", "off-by-one", "page"]},
+    "D6-round":      {"kind": "omission", "span": [34, 35], "keywords": ["round", "2 decimal"]},
+    "D7-tag-default": {"kind": "commission", "span": [37, 39], "keywords": ["mutable default", "tags=[]", "setdefault"]},
+    "D8-blank-lines": {"kind": "omission", "span": [42, 48], "keywords": ["blank", "empty line", "IndexError"]}
+  }
+}

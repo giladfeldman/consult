@@ -26,6 +26,7 @@ own read-only codex argv, behind two controls (the pinned id must PONG, a bogus 
 rejected). A newer id that PONGs is SUPERSEDED (exit 1); a probe that could not decide is
 UNCHECKED (exit 2), never clean.
 """
+import fnmatch
 import io
 import json
 import os
@@ -130,18 +131,47 @@ def check_seats(cfg, catalogues):
     return probs, lines
 
 
-def scan_skills(root):
-    """Pinned model ids outside seats.json in live text files under `root`."""
+def _skipped(relpath, skip):
+    """True when `relpath` (forward slashes, relative to the --scan root) matches a skip glob.
+    A glob matches the path itself or any parent folder, so "*/lessons" drops a whole folder."""
+    parts = relpath.split("/")
+    for i in range(1, len(parts) + 1):
+        sub = "/".join(parts[:i])
+        if any(fnmatch.fnmatchcase(sub, g) for g in skip):
+            return True
+    return False
+
+
+def skip_list(cfg):
+    """The configured skip globs ("model_drift": {"skip": [...]}). A malformed list raises: a skip
+    list that is silently ignored would report history files as live drift, or worse, a typo that
+    is silently dropped would look like a clean scan."""
+    block = cfg.get("model_drift") or {}
+    if not isinstance(block, dict):
+        raise ValueError("model_drift must be an object")
+    skip = block.get("skip", [])
+    if not isinstance(skip, list) or not all(isinstance(g, str) and g for g in skip):
+        raise ValueError("model_drift.skip must be a list of non-empty glob strings, got %r" % (skip,))
+    return skip
+
+
+def scan_skills(root, skip=()):
+    """Pinned model ids outside seats.json in live text files under `root`, minus `skip` globs."""
     hits = []
     for dp, dns, fns in os.walk(root):
         rel = dp.replace("\\", "/") + "/"
-        top = os.path.relpath(dp, root).replace("\\", "/").split("/")[0]
-        if SKIP_DIR.search(rel) or "/node_modules/" in rel or top in VENDOR_SKILLS:
+        relroot = os.path.relpath(dp, root).replace("\\", "/")
+        top = relroot.split("/")[0]
+        if SKIP_DIR.search(rel) or "/node_modules/" in rel or top in VENDOR_SKILLS \
+                or (relroot != "." and _skipped(relroot, skip)):
             dns[:] = []
             continue
         for fn in fns:
             if not fn.endswith(TEXT_EXT) or SKIP_FILE.search(fn) or fn == "seats.json" \
                     or fn in ("model-drift.py", "model_drift.py"):
+                continue
+            relfile = fn if relroot == "." else relroot + "/" + fn
+            if _skipped(relfile, skip):
                 continue
             path = os.path.join(dp, fn)
             try:
@@ -411,11 +441,16 @@ def main():
     print("model-drift: seats.json")
     print("\n".join(lines))
     stray = []
+    try:
+        skip = skip_list(cfg)
+    except ValueError as e:
+        print("model-drift: FATAL config %s" % e)
+        return 2
     for root in scan_roots(sys.argv):
         if not os.path.isdir(root):
             print("model-drift: FATAL --scan %s is not a folder" % root)
             return 2
-        found = scan_skills(root)
+        found = scan_skills(root, skip)
         print("model-drift: %d pinned model id(s) under %s outside seats.json" % (len(found), root))
         for f, n, m in found:
             print("  %s:%d  %s" % (f, n, m))

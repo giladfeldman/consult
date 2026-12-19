@@ -233,6 +233,15 @@ _TRANS = {ord(a): b for a, b in zip(u"‘’‚‛“”„‟′″",
 _TRANS.update({ord(c): u"-" for c in u"‐‑‒–—―−"})
 _TRANS.update({ord(u" "): u" ", ord(u"…"): u"..."})
 _LINE_PREFIX = re.compile(r"(?m)^\s*\d+\|\s?")
+# A quote line wrapped in a Markdown code span (`x` or ``x``) quotes x: the backticks are
+# decoration, not source (measured 2026-12-19: Sonnet wraps blockquoted code this way, and
+# every such real quote was struck). Unwrapping only shortens the needle, so a line that
+# really contains backticks is still found.
+_CODE_SPAN_LINE = re.compile(r"(?m)^(\s*)(`{1,3})(?=\S)(.+?)(?<=\S)\2\s*$")
+
+
+def unwrap_code(s):
+    return _CODE_SPAN_LINE.sub(lambda m: m.group(1) + m.group(3), s or "")
 
 
 def norm(s):
@@ -276,7 +285,7 @@ def check_quote(q, ev_by_id, min_chars=DEFAULTS["min_quote_chars"], cache=None):
     ev = ev_by_id.get(eid) if isinstance(eid, str) else None
     if ev is None:
         return dict(q, status="struck", reason="cites evidence %r, which is not in the pack" % (eid,))
-    needle = norm(_LINE_PREFIX.sub("", text))
+    needle = norm(_LINE_PREFIX.sub("", unwrap_code(text)))
     if len(needle) < min_chars:
         return dict(q, status="struck",
                     reason="shorter than %d characters: too short to identify" % min_chars)

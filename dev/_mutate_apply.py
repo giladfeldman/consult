@@ -690,6 +690,13 @@ MUTATIONS = {
     "DV7": [('"declared" if (decl and not vids) else "undeclared"', '"undeclared"')],
     # DV8  the answer's no_evidence is never read
     "DV8": [(',\n               "no_evidence": r.get("no_evidence")}', '}')],
+    # a quote wrapped in a code span is the quoted text (2026-12-19): findings, debate
+    "QC1": [('            cur_q.append(D.unwrap_code(m.group(1)))', '            cur_q.append(m.group(1))')],
+    "QC2": [('    needle = norm(_LINE_PREFIX.sub("", unwrap_code(text)))', '    needle = norm(_LINE_PREFIX.sub("", text))')],
+    # model_drift --scan skip list (d-55e7ad, 2026-12-19): ignored, folder match lost, malformed accepted
+    "MS1": [('        found = scan_skills(root, skip)\n', '        found = scan_skills(root)\n')],
+    "MS2": [('                or (relroot != "." and _skipped(relroot, skip)):', '                or False:')],
+    "MS3": [('    if not isinstance(skip, list) or not all(isinstance(g, str) and g for g in skip):', '    if False:')],
     # ---- v1.1 brief echoed to stderr (tests/test_brief_echo_20261218.py)
     # I1  refusal patterns read the echoed brief again
     "I1": [('    err_own = strip_brief_echo(stderr, source_text, prompt)', '    err_own = stderr')],

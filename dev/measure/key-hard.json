@@ -1,0 +1,12 @@
+{
+  "_comment": "Answer key for fixture-hard/booking.py. need_keyword: the finding must cite a line in the span AND name a keyword (spans overlap). Correct code placed as decoys: math.ceil per started hour, '>' in the MAX_HOURS check, the half-open conflict test, the member discount, del raising KeyError.",
+  "defects": {
+    "H1-id-reuse":       {"kind": "commission", "span": [55, 59], "keywords": ["reuse", "reused", "_next_id", "reset"], "need_keyword": true},
+    "H2-move-mutates":   {"kind": "commission", "span": [61, 65], "keywords": ["unchanged", "before", "mutat", "already", "assign", "refused", "restore", "roll"], "need_keyword": true},
+    "H3-usage-floor":    {"kind": "commission", "span": [72, 78], "keywords": [".seconds", "// 3600", "floor", "fraction", "truncat", "days", "integer"], "need_keyword": true},
+    "H4-refund-records": {"kind": "commission", "span": [89, 93], "keywords": ["before", "records", "recorded", "stored", "already", "nothing", "first"], "need_keyword": true},
+    "H5-refund-naive":   {"kind": "commission", "span": [93, 95], "keywords": ["datetime.now()", "naive", "utc", "timezone"], "need_keyword": true},
+    "H6-no-utc-check":   {"kind": "omission",   "span": [46, 54], "keywords": ["aware", "naive", "utc", "timezone", "tzinfo"], "need_keyword": true},
+    "H9-usage-case":     {"kind": "omission",   "span": [72, 78], "keywords": ["case", "_key", "lower", "normali"], "need_keyword": true}
+  }
+}
