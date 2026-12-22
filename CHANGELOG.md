@@ -22,10 +22,13 @@ student conditions).
   `findings NOT COUNTED`: read the answer.
 - **A finding that consult fails to count now shows.** Every model is asked to end its answer with
   `findings: <how many it reports>`. When that differs from what consult counted, the summary says
-  `COUNT MISMATCH` and tells you to read the answer. For an answer that gives no count (and, for
-  lines that open with a severity, always) consult looks for lines that cite a file line, carry a severity or start an item but are in none of the counted findings;
-  it reports how many and lists them in `findings.json` (`unplaced`). Neither changes a count or a label.
-  The second check is the weaker one: replayed on 112 losses that review examples had caused in earlier
+  `COUNT MISMATCH` and tells you to read the answer. When the numbers agree but counted
+  items stand outside the findings section, which holds lines that were not counted, it says so: two
+  numbered "checks passed" can otherwise stand in for two bulleted findings. For an answer that gives no
+  count, consult looks for lines that cite a file line, carry a severity or start an item but are in none
+  of the counted findings; it reports how many and lists them in `findings.json` (`unplaced`). With a
+  count that agrees, it still names such a line when it opens with a severity. None of this changes a
+  count or a label. The search for lines is the weakest check: replayed on 112 losses that review examples had caused in earlier
   versions, none was silent, but it also came up on 54 of 98 past answers (not sorted into false alarms
   and real ones), and it cannot see a lost line that has none of those marks.
 

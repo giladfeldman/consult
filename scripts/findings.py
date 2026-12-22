@@ -419,11 +419,11 @@ ANY_PLACE = re.compile(r"(?<![\w:/])[A-Za-z_][\w./\\-]{0,200}(?::|:L|#L)\d{1,6}\
 # A severity in any spelling where one is a label: `[Low]`, `(medium)`, `| high |`, `Low severity`.
 ANY_SEVERITY = re.compile(r"[(\[|][*_` \t]*(?:critical|high|medium|med|low|major|minor|blocker)[*_` \t]*[)\]|:]|"
                           r"\b(?:critical|high|medium|low)[- ]severity\b|^[-*_#> \t]*(?:major|minor|blocker)[*_]*:", re.I)
-# A line that OPENS with a severity as its label, in any spelling; not `High-level` or `Low memory use`.
-GRADED = re.compile(r"^\W*(?:(?-i:CRITICAL|HIGH|MEDIUM|MED|LOW)\b|"
-                    r"severity\b[*_`:=| \t]{1,8}(?:critical|high|medium|med|low|major|minor|blocker)\b|"
-                    r"(?:critical|high|medium|med|low|major|minor|blocker)(?:[- ]severity)?"
-                    r"(?:[ \t]*[*_`]*[ \t]*(?:[\])|:(\u2013\u2014]|-[ \t])|[*_]{2}|`))", re.I)
+GRADED = re.compile(r"^[-*_#>|\[( \t]*(?:(?:CRITICAL|HIGH|MEDIUM|MED|LOW)\b|(?:Critical|High|Medium|Med|Low)[*_ \t]*[\])|:])")
+# A heading over findings: `## Findings (worst first)`, `**Findings**`, `## Other issues`; not `## Not a finding here`.
+OVER_FINDINGS = re.compile(r"^\W*(?:\d{1,2}[.)] )?(?:(?:review[ \t]+)?(?:findings?|issues?|blockers?)\b(?! i\b)|"
+                           r"[^\n]{0,60}\b(?:findings|issues|blockers)[^A-Za-z\n]*$)", re.I)
+ONLY_SEVERITY = re.compile(r"^[\W_]*(?:critical|high|medium|med|low|major|minor|blockers?)(?:[- ]severity)?[\W_]*$", re.I)
 MAX_CLAIM_LINE = 5000
 MAX_SEEN = 300
 
@@ -538,6 +538,51 @@ def unplaced(text, blocks, planted=()):
         elif _claims(ln):
             out.append(ln.strip())
     return out
+
+
+def outside_findings(text, blocks, planted=()):
+    """How many counted items stand outside the part that holds the findings, when that part also has a
+    line that was not counted; else 0. Equal counts can hide a loss: two numbered "checks passed" stand
+    in for two bulleted findings. It asks where the items stand, so no wording of a severity matters.
+    The part is every section under a heading over findings, or, with none, what stands before the first
+    heading."""
+    lines = _lines(text)
+    fl, proof = _fenced(lines), _proof_lines(lines, planted)
+    start, stop = _proof_section(lines)
+    heads = {i: len(m.group(1)) if m.group(1) else 7 for i, (ln, inf) in enumerate(fl)
+             for m in [re.match(r"\s{0,3}(?:(#{1,6})\s|[*_]{2,3}[^*_\n]{1,80}[*_]{2,3}:?\s*$)", ln)]
+             if m and not inf and not _is_numbered(ln) and not DECLARED.match(ln) and not ONLY_SEVERITY.match(ln)}
+    named = [i for i in heads if OVER_FINDINGS.match(lines[i])]
+    if not named and any(_is_numbered(ln) and HEADING.match(ln) for ln, inf in fl if not inf):
+        return 0                    # every finding is a heading of its own
+    part, level, bold = [], None if named else 0, 0
+    for i, ln in enumerate(lines):
+        if i in heads and (level is None or heads[i] <= level or heads[i] == bold or not named):
+            # `**Findings**` may hold `### High`, and ends at the next bold line of its own or a `##`.
+            level, bold = (min(heads[i], 2) if heads[i] == 7 else heads[i], heads[i] // 7 * 7) if i in named else (None, 0)
+            if not named:
+                break
+        elif level is not None and i not in proof and not (start is not None and start <= i < stop):
+            part.append(ln)
+    left = {}
+    for ln in part:
+        left[ln] = left.get(ln, 0) + 1
+    away = 0
+    for b in blocks:
+        own = b.split("\n")
+        if not left.get(own[0]):
+            away += 1
+            continue
+        for ln in own:
+            left[ln] = left.get(ln, 0) - 1
+
+    def lost(ln):
+        # A heading or a bold label over counted items is no finding; over none of them it may be one.
+        if not re.search(r"[^\W\d]", ln) or DECLARED.match(ln) or away < len(blocks) and (HEADING.match(ln) or LABEL_ONLY.match(ln)):
+            return False
+        marked = bool(re.match(r"\s*(?:[-*+|#]|__)", ln))
+        return marked + bool(named) + _claims(ln) > 1
+    return away if away and any(n > 0 and lost(ln) for ln, n in left.items()) else 0
 
 
 def says_zero(text, planted=()):
@@ -923,7 +968,7 @@ def analyze(text, repo=None, named=(), planted=()):
     unrecognised = bool(not out and (text or "").strip() and not says_zero(text, planted))
     return {"policy": dict(EVIDENCE_POLICY), "findings": out, "counts": counts,
             "flags": flagged, "total": len(out), "unrecognised": unrecognised,
-            "declared": declared_count(text),
+            "declared": declared_count(text), "outside": outside_findings(text, blocks, planted),
             "unplaced": [ln[:200] for ln in unplaced(text, blocks, planted)]}
 
 
@@ -950,6 +995,9 @@ def summary_line(res):
     graded = [ln for ln in res.get("unplaced") or [] if len(ln) <= MAX_CLAIM_LINE and GRADED.search(ln)]
     if declared is not None and declared != res["total"]:
         line += ("; COUNT MISMATCH: the answer says it has %d finding(s): read the answer" % declared)
+    elif declared is not None and res.get("outside"):
+        line += ("; %d of the counted item(s) stand outside the findings, where lines were left out: read the "
+                 "answer" % res["outside"])
     elif graded or declared is None and res.get("unplaced"):
         line += ("; %d line(s) that look like part of a finding are not in the counted ones: read the "
                  "answer" % len(res["unplaced"] if declared is None else graded))

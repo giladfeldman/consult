@@ -181,7 +181,9 @@ def test_the_count_line_is_no_part_of_the_last_finding():
 def test_numbered_checks_do_not_stand_in_for_lost_findings():
     text = ("## Findings\n\n- [HIGH] a.py:3 loses the lock.\n- [LOW] b.py:4 divides by zero.\n\n"
             "## Checks passed\n\n1. Unit tests pass.\n2. Build passes.\n\nfindings: 2")
-    assert "2 line(s) that look like part of a finding" in F.summary_line(F.analyze(text))
+    assert "2 of the counted item(s) stand outside" in F.summary_line(F.analyze(text))
+    text = "1. a.py:9 is wrong.\n\n## Notes\n\n- [HIGH] b.py:4 loses the lock.\n\nfindings: 1"
+    assert "1 line(s) that look like part of a finding" in F.summary_line(F.analyze(text))
 
 
 def test_a_count_heading_still_ends_the_finding_above_it():
@@ -200,18 +202,52 @@ def test_long_blanks_inside_many_lines_are_quick():
     assert time.time() - t < 20
 
 
+# Checks of the r13 fix: where the counted items stand decides, not how a severity is written.
+CHECKS = "\n\n## Checks passed\n\n1. Unit tests pass.\n\nfindings: 1"
+
+
 @pytest.mark.parametrize("lead", [
-    "- **High** - ", "- **High** \u2014 ", "- High - ", "- High \u2013 ", "- [high] ", "- (low) ", "- **low** - ",
-    "- **Low severity:** ", "- Low-severity: ", "- Severity: HIGH - ", "- **Severity:** high. ", "- Minor: ",
-    "**Blocker:** ", "- **Major** ", "- High (new): ", "- `medium` ", "- \U0001f534 High: ", "| medium | ", "### Critical: "])
-def test_a_lost_finding_shows_in_every_spelling_of_its_severity(lead):
-    text = ("## Findings\n\n%sa.py:3 loses the lock.\n\n## Checks passed\n\n1. Unit tests pass.\n\nfindings: 1" % lead)
+    "- **High** - ", "- **High** \u2014 ", "- High - ", "- [high] ", "- (low) ", "- **low** - ", "- **Low severity:** ",
+    "- Severity: HIGH - ", "- Severity: Major - ", "- Minor: ", "**Blocker:** ", "- **Major** ", "- High (new): ",
+    "- `medium` ", "- \U0001f534 High: ", "| medium | ", "- __High__: ", "- **High.** ", "### High\n\n- ", "- ", "* ",
+    "**High**\n\n- ", "## High\n\n- "])
+@pytest.mark.parametrize("place", ["a.py:3 ", "", "`Makefile:12` "])
+def test_a_lost_finding_shows_in_every_spelling_of_its_severity(lead, place):
+    for head in ("## Findings\n\n", "**Findings**\n\n", "# Review\n\n## Main issues\n\n"):
+        assert "read the answer" in F.summary_line(F.analyze(head + lead + place + "loses the lock." + CHECKS))
+
+
+def test_lost_bullets_before_any_heading_show():
+    assert "1 of the counted item(s) stand outside" in F.summary_line(F.analyze("- High - a.py:3 loses the lock." + CHECKS))
+
+
+@pytest.mark.parametrize("text", [
+    "**Blocker:** none.\n\nfindings: 0",
+    "### 1. The lock is lost\n- File: a.py:3\n- Severity: High\n- Check: pytest\n\nfindings: 1",
+    "## Findings\n\n### 1. The lock is lost\n- **File:** `a.py:3`\n- **Severity:** High\n- Check: pytest\n\nfindings: 1",
+    "**High severity**\n\n1. a.py:3 loses the lock.\nCheck: pytest\n\nfindings: 1",
+    "## Findings\n1. [High] a.py:3 loses the lock.\nCheck: pytest\n\n## Summary\n- **High severity:** 1\n"
+    "- **Medium severity:** 0\n\nfindings: 1",
+    "## Findings\n\nTwo, worst first.\n\n## High\n\n1. a.py:3 is wrong.\n\n## Low\n\n2. b.py:4 is slow.\n\nfindings: 2",
+    "## Findings\n\n## 1. a.py:3 is wrong\n- Why: it is.\n\n## 2. b.py:4 is slow\n- Why: it is.\n\nfindings: 2",
+    "## Findings\n\n1. a.py:3 is wrong.\n\n## Other issues\n\n2. b.py:4 is slow.\n\n## Notes\n\n- c.py:5 is fine.\n\nfindings: 2",
+    "## Findings\n\n### Question 1\n\n1. a.py:3 is wrong.\n\n**High**\n\n2. b.py:4 is slow.\n\n## Pushback\n\n"
+    "3. The brief is wrong.\n\nfindings: 3",
+    "## Findings\n\n---\n\n1. a.py:3 is wrong.\n\n## Pushback\n\n2. The brief is wrong.\n\nfindings: 2",
+    "I read a.py:3 first.\n\n## Details\n\n1. a.py:3 is wrong.\n\nfindings: 1",
+    "**Findings**\n\n**1. a.py:3 is wrong**\n- Why: it is.\n\n**Notes**\n\n- High-level design in b.py:4 is fine.\n\nfindings: 1"])
+def test_an_ordinary_answer_that_was_counted_in_full_is_silent(text):
     line = F.summary_line(F.analyze(text))
-    assert "COUNT MISMATCH" not in line and "1 line(s) that look like" in line
+    assert "read the answer" not in line, line
 
 
-@pytest.mark.parametrize("said", ["- High-level design in a.py:3 is fine.", "- Low memory use in a.py:3 is fine.",
-                                  "- Minor points in a.py:3 were left out."])
-def test_a_sentence_that_opens_with_such_a_word_is_no_severity(said):
-    text = "## Findings\n\n1. a.py:9 is wrong.\nCheck: pytest\n\n## Notes\n\n%s\n\nfindings: 1" % said
-    assert "read the answer" not in F.summary_line(F.analyze(text))
+def test_a_lost_heading_or_one_of_several_bullets_shows():
+    for lost in ("### The lock is lost\n\nIt is never released.", "The divisor in b.py:4 is zero.",
+                 "1. a.py:3 is wrong.\n\n### Low\n\n- the divisor is zero"):
+        text = "## Findings\n\n%s%s" % (lost, CHECKS.replace(": 1", ": %d" % (1 + lost.startswith("1."))))
+        assert "stand outside" in F.summary_line(F.analyze(text)), text
+
+
+def test_a_bold_findings_label_ends_at_the_next_bold_one():
+    text = "**Findings**\n\n- the lock is lost\n\n**Checks passed**\n\n1. Unit tests pass.\n\nfindings: 1"
+    assert "stand outside" in F.summary_line(F.analyze(text))

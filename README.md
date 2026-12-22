@@ -129,7 +129,8 @@ opinion is welcome, but it says so, and it is shown as one.
 - **consult can miss a finding in an unusual layout, and tells you when the numbers do not agree.**
   Each model is asked to end with `findings: <how many it reports>`; if consult counted a different
   number, the summary says `COUNT MISMATCH`. If it recognised no finding at all, it says `findings NOT
-  COUNTED`. For an answer that gives no count, it reports lines that look like part of a finding and
+  COUNTED`. If the numbers agree but counted items stand outside the findings section and lines in it
+  were left out, it says that too. For an answer that gives no count, it reports lines that look like part of a finding and
   were not counted (`unplaced` in `findings.json`). That last check is a net with holes: it came up on
   54 of 98 past answers, not sorted into false alarms and real ones, and it cannot see a lost line with
   no file line, severity, number or field label. Read the answers themselves for anything that matters.
