@@ -419,7 +419,11 @@ ANY_PLACE = re.compile(r"(?<![\w:/])[A-Za-z_][\w./\\-]{0,200}(?::|:L|#L)\d{1,6}\
 # A severity in any spelling where one is a label: `[Low]`, `(medium)`, `| high |`, `Low severity`.
 ANY_SEVERITY = re.compile(r"[(\[|][*_` \t]*(?:critical|high|medium|med|low|major|minor|blocker)[*_` \t]*[)\]|:]|"
                           r"\b(?:critical|high|medium|low)[- ]severity\b|^[-*_#> \t]*(?:major|minor|blocker)[*_]*:", re.I)
-GRADED = re.compile(r"^[-*_#>|\[( \t]*(?:(?:CRITICAL|HIGH|MEDIUM|MED|LOW)\b|(?:Critical|High|Medium|Med|Low)[*_ \t]*[\])|:])")
+# A line that OPENS with a severity as its label, in any spelling; not `High-level` or `Low memory use`.
+GRADED = re.compile(r"^\W*(?:(?-i:CRITICAL|HIGH|MEDIUM|MED|LOW)\b|"
+                    r"severity\b[*_`:=| \t]{1,8}(?:critical|high|medium|med|low|major|minor|blocker)\b|"
+                    r"(?:critical|high|medium|med|low|major|minor|blocker)(?:[- ]severity)?"
+                    r"(?:[ \t]*[*_`]*[ \t]*(?:[\])|:(\u2013\u2014]|-[ \t])|[*_]{2}|`))", re.I)
 MAX_CLAIM_LINE = 5000
 MAX_SEEN = 300
 

@@ -198,3 +198,20 @@ def test_long_blanks_inside_many_lines_are_quick():
     F.analyze(ONE + "\n\n## Appendix\n" + ("HIGH" + " " * 200 + "none" + " " * 200 + "x\n") * 100)
     F.analyze(ONE + "\n" + ("HIGH" + " " * 200 + "none" + " " * 200 + "x\n") * 100)
     assert time.time() - t < 20
+
+
+@pytest.mark.parametrize("lead", [
+    "- **High** - ", "- **High** \u2014 ", "- High - ", "- High \u2013 ", "- [high] ", "- (low) ", "- **low** - ",
+    "- **Low severity:** ", "- Low-severity: ", "- Severity: HIGH - ", "- **Severity:** high. ", "- Minor: ",
+    "**Blocker:** ", "- **Major** ", "- High (new): ", "- `medium` ", "- \U0001f534 High: ", "| medium | ", "### Critical: "])
+def test_a_lost_finding_shows_in_every_spelling_of_its_severity(lead):
+    text = ("## Findings\n\n%sa.py:3 loses the lock.\n\n## Checks passed\n\n1. Unit tests pass.\n\nfindings: 1" % lead)
+    line = F.summary_line(F.analyze(text))
+    assert "COUNT MISMATCH" not in line and "1 line(s) that look like" in line
+
+
+@pytest.mark.parametrize("said", ["- High-level design in a.py:3 is fine.", "- Low memory use in a.py:3 is fine.",
+                                  "- Minor points in a.py:3 were left out."])
+def test_a_sentence_that_opens_with_such_a_word_is_no_severity(said):
+    text = "## Findings\n\n1. a.py:9 is wrong.\nCheck: pytest\n\n## Notes\n\n%s\n\nfindings: 1" % said
+    assert "read the answer" not in F.summary_line(F.analyze(text))
