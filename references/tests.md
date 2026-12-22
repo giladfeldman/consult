@@ -157,5 +157,5 @@ suite on disk is listed here (a test checks that the list is complete):
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 415 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 449 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

@@ -25,9 +25,12 @@ And four smaller ones:
 - **Fixes from a cross-model review of this version.** `run` and `probe` take `--caller` too; the
   free seat never switches to a model your config forbids; without `--repo` it is told the folder
   consult was started in; `--resume` asks a seat again when its model has changed; "0 findings" is
-  reported only when the answer plainly says so, and lines copied into the Verification section are
-  never counted; the consent file is never written while another run holds it; the consent message
-  names the substitutes that `--yes` would approve as well.
+  reported only when the answer says so about the whole of itself (a remark that one claim has no
+  issues is not a zero); the lines a seat copies to prove it read the files are not counted as
+  findings, and removing them removes no finding; `ROUND.json` says when an answer's findings were
+  not counted (`evidence.unrecognised`) and which model the caller named (`caller_model`); your
+  model is recognised in other spellings (`MiMo V2.6 Flash`); the consent file is not written while
+  another run holds it; the consent message names the substitutes that `--yes` would approve as well.
 - **Tool versions are documented, and an update never asks for consent again.** The version of each
   seat's command-line tool is kept in the consent record with a history of changes, and in every seat
   row of `ROUND.json`. A change prints one line, `claude 2.1.348 -> 2.1.354, consent carried over`.

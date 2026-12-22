@@ -256,6 +256,13 @@ def _round_stopping():
     return rid is not None and rid in _STOPPED_ROUNDS
 
 
+def _quiet_unlink(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
 class _FileLock(object):
     """A cross-PROCESS advisory lock: an exclusively-created lock file, with a stale timeout.
 
@@ -272,32 +279,57 @@ class _FileLock(object):
 
     def __init__(self, path, timeout=10.0, stale=60.0):
         self.path, self.timeout, self.stale = path + ".lock", timeout, stale
-        self.fd = None
+        self.fd, self.token = None, uuid.uuid4().hex.encode("ascii")
 
     def __enter__(self):
-        deadline = time.time() + self.timeout
+        start = time.time()
+        deadline = start + self.timeout
         while True:
             try:
                 self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(self.fd, self.token)
                 return self
             except FileExistsError:
-                try:
-                    if time.time() - os.path.getmtime(self.path) > self.stale:
-                        os.unlink(self.path)        # a crashed holder must not block forever
-                        continue
-                except OSError:
-                    pass
-                if time.time() > deadline:
-                    return self                     # advisory: proceed unlocked
-                time.sleep(0.01)
+                if self._stale(self.path):
+                    self._remove_stale()        # a crashed holder must not block forever
+            except PermissionError:
+                # Windows, while another run deletes the file: over in moments. A folder that
+                # cannot be written gives the same error for good, so this wait is short.
+                deadline = min(deadline, start + 2.0)
             except OSError:
                 return self
+            if time.time() > deadline:
+                return self                     # advisory: proceed unlocked
+            time.sleep(0.01)
+
+    def _stale(self, path):
+        try:
+            return time.time() - os.path.getmtime(path) > self.stale
+        except OSError:
+            return False
+
+    def _remove_stale(self):
+        """One waiter at a time, and it looks again: two that both saw the old lock must not
+        delete the new one the first of them took (review 2026-12-22)."""
+        gate = self.path + ".takeover"
+        try:
+            os.close(os.open(gate, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except OSError:
+            if self._stale(gate):
+                _quiet_unlink(gate)
+            return
+        if self._stale(self.path):
+            _quiet_unlink(self.path)
+        _quiet_unlink(gate)
 
     def __exit__(self, *exc):
         if self.fd is not None:
             try:
                 os.close(self.fd)
-                os.unlink(self.path)
+                with open(self.path, "rb") as fh:
+                    mine = fh.read() == self.token
+                if mine:        # taken over as stale: the lock is another run's now
+                    os.unlink(self.path)
             except OSError:
                 pass
             self.fd = None
@@ -2506,8 +2538,15 @@ def seat_model(seat):
 
 def model_id_key(value):
     """A model id without its gateway and free-tier marks, so `opencode/deepseek-v4.1-flash-free`,
-    `openrouter/deepseek/deepseek-v4.1-flash:free` and the bare name compare as one model."""
-    return re.sub(r"[-:]free$", "", (value or "").strip().lower().split("/")[-1])
+    `openrouter/deepseek/deepseek-v4.1-flash:free`, `DeepSeek V4.1 Flash (free)`, a dated id and
+    the bare name compare as one model."""
+    key = re.sub(r"[\s_()]+", "-", (value or "").strip().lower().split("/")[-1]).strip("-")
+    return re.sub(r"[-:](?:20\d{6}|latest)$", "", re.sub(r"[-:]free$", "", key))
+
+
+def _maker(model_id):
+    """The leading word of a model id: `mimo` in `opencode/mimo-v2.6-flash-free`."""
+    return re.match(r"[a-z]*", model_id_key(model_id)).group(0)
 
 
 def avoid_caller_model(cfg, caller_model):
@@ -2539,16 +2578,21 @@ def same_model_label(cfg, caller, seat_names):
     own model. SAME-FAMILY: only the caller's provider is on the roster. CALLER-UNKNOWN: we
     could not tell, so either may be true."""
     labels = []
-    mine = model_id_key((cfg.get("_caller") or {}).get("model"))
+    given = (cfg.get("_caller") or {}).get("model") or ""
+    mine = model_id_key(given)
     if not re.search(r"\d", mine):
         mine = ""           # "unknown" or "my model" names no model; a real id carries a version
     same = [n for n in seat_names if mine and n != caller
             and model_id_key(seat_model(cfg["seats"].get(n))) == mine]
     if same:
         labels.append("SAME-MODEL (%s runs the caller's own model, %s)" % (", ".join(same), mine))
-    if caller == "unknown" and mine and seat_names and all(
-            seat_model(cfg["seats"].get(n)) for n in seat_names):
-        return labels       # a model id was given and every seat's own id was compared with it
+    # A model ID was given and every seat's own id was compared with it. A name in prose, or an id
+    # of the same maker that matches nothing ("mimo-2.6-flash"), proves no difference.
+    if (caller == "unknown" and re.match(r"^[a-z0-9.:-]+$", mine) and " " not in given.strip()
+            and seat_names and all(
+                same or seat_model(cfg["seats"].get(n)) and _maker(seat_model(cfg["seats"].get(n))) != _maker(mine)
+                for n in seat_names)):
+        return labels
     if caller == "unknown":
         labels.append("CALLER-UNKNOWN (pass --caller; a seat may be the same model as you)")
         return labels
@@ -3947,6 +3991,10 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
             print("consult: WARNING could not archive %r (%s) -- it stays in the round "
                   "directory and will be read as part of THIS round" % (_name, _err))
     probe_refusals = write_probe_refusals(out_dir, meta.get("probes"))
+    for p in meta.get("probes") or []:
+        if p.get("verdict") == "SKIPPED_EFFORT":
+            print("consult: %s was not used as a substitute (SKIPPED_EFFORT): %s"
+                  % (p.get("seat"), p.get("reason")))
     if meta.get("auth_blocked"):
         raise SeatAuthNotReady(meta["auth_blocked"])
     _warn_state_exposed(repo, out_dir, extra_read_dirs)
@@ -4336,12 +4384,14 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
             # findings file with a clean-looking "0 findings".
             continue
         try:
-            _ev = F.analyze(_r.get("text") or "", repo, _named_for_binding)
+            _ev = F.analyze(_r.get("text") or "", repo, _named_for_binding, planted=[
+                c["text"] for c in _graded.get(_r["seat"], challenges.get(_r["seat"])) or []])
         except Exception as e:  # noqa: BLE001 -- an analysis bug must not cost the round its answers
             _r["evidence"] = {"error": repr(e)}
             continue
         _r["evidence"] = {"counts": _ev["counts"], "flags": _ev["flags"],
-                          "total": _ev["total"], "summary": F.summary_line(_ev)}
+                          "total": _ev["total"], "unrecognised": _ev["unrecognised"],
+                          "summary": F.summary_line(_ev)}
         _stem = _seat_stem(_i, _r["seat"])
         _write_json(os.path.join(out_dir, _stem + ".findings.json"), _ev)
 
@@ -4385,6 +4435,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                   for r in results],
         "probes": meta.get("probes", []),
         "caller": (cfg.get("_caller") or {}).get("key", "unknown"),
+        "caller_model": (cfg.get("_caller") or {}).get("model") or None,
         "caller_detected_by": (cfg.get("_caller") or {}).get("how", "not detected"),
         "labels": same_model_label(cfg, (cfg.get("_caller") or {}).get("key", "unknown"),
                                    [r.get("seat") for r in results]) + (
@@ -4979,7 +5030,8 @@ def _main(argv=None):
         else:
             with io.open(safe_brief, encoding="utf-8", errors="replace") as _bf:
                 _named = brief_named_paths(_bf.read(), a.repo)
-            _ev = F.analyze(r["text"] or "", a.repo, _named)
+            _ev = F.analyze(r["text"] or "", a.repo, _named, planted=[
+                c["text"] for c in r.get("challenge_used", challenge) or []])
             _write_json(os.path.join(a.out_dir, "%s.findings.json" % key), _ev)
             print("   evidence: %s" % F.summary_line(_ev))
         if r["verdict"] != V.OK:

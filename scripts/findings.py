@@ -33,21 +33,45 @@ ITEM_NUM = re.compile(r"^\s{0,3}(?:#{1,6}\s+)?[*_]{0,3}(?:(\d{1,3})[.)]|"
                       r"(?:finding|issue)\s+#?(\d{1,3})[*_]{0,3}\s*"
                       r"(?:\([^()\n]{1,40}\)|\[[^\[\]\n]{1,40}\])?[*_]{0,3}\s*(?:[.):]|[-\u2013\u2014]))"
                       r"[*_]{0,3}\s+(.*)$", re.I)
-ITEM_ONE = re.compile(r"^\s{0,3}(?:#{1,6}\s+)?[*_]{0,3}(?:finding|issue)[*_]{0,3}\s*:[*_]{0,3}"
-                      r"\s+(?![*_`]*(?:(?:none|zero|0)[*_`]*\s*(?:$|[.;,(])|"
-                      r"no\s+(?:findings?|issues?|defects?|problems?)\b))\S", re.I)
-# A PLAIN ZERO, and nothing less: "findings: 0", "No findings.", "0 issues found". "No findings of
-# HIGH severity" and "Findings: 0 HIGH, 2 MED" are not one (review 2026-12-22: both hid findings).
-_END = r"(?=[*_`]*[ \t]*(?:$|[.;,!)]))"
-SAYS_NONE = re.compile(
-    r"\b(?:findings?|issues?)[*_`]*[ \t]*:[*_`]*[ \t]*[*_`]*(?:0|none|zero)\b" + _END +
-    r"|\b(?:no|0|zero)[*_`]*[ \t]+(?:findings?|issues?|defects?|problems?)"
-    r"(?:[ \t]+(?:were[ \t]+)?(?:found|to report|at all))?\b" + _END +
-    r"|^\s{0,3}#{1,6}[^\n]*\bfindings?\b[^\n]*\n\s*[*_`]*(?:none|zero|0)\b" + _END, re.I | re.M)
-# A line that opens with a severity is a finding in some layout, whatever else the answer says.
-SEVERITY_LINE = re.compile(r"^[ \t]*[-*_#>\[( \t]*(?:CRITICAL|HIGH|MEDIUM|MED|LOW)\b", re.M)
-VERIFICATION = re.compile(r"^\s{0,3}#{1,6}\s+[*_]*verification\b", re.I)
-FINDINGS_HEAD = re.compile(r"^\s{0,3}#{1,6}\s.*\b(?:findings?|issues?|review)\b", re.I)
+# `### Finding 1`, `**Finding 2 (HIGH)**`, `### F1 - ...`, `**F1 (MED)** ...`: a numbered name in a
+# heading or in bold needs no punctuation after it. `F1 score` in prose is not one.
+ITEM_NAMED = re.compile(r"^\s{0,3}(?:#{1,6}\s+[*_]{0,3}|[*_]{2,3})(?:(?:finding|issue)\s+#?|F-?)\d{1,3}"
+                        r"[*_]{0,3}\s*(?:[(\[][^()\[\]\n]{1,40}[)\]]|(?=$|[.):]|[-\u2013\u2014]\s))", re.I)
+_NIL = r"(?:none|zero|0|nothing|nil)"
+_THING = r"(?:findings?|issues?|defects?|problems?)"
+_TAIL = (r"(?:[ \t]+(?:were[ \t]+|was[ \t]+)?(?:found|identified|reported|to report|at all))?"
+         r"(?=[*_`]*[ \t]*(?:$|[.;,!)\u2013\u2014]|-+[ \t]|"
+         r"\((?![ \t]*(?:CRITICAL|HIGH|MEDIUM|MED|LOW)\b)))")
+ITEM_ONE = re.compile(r"^\s{0,3}(?:#{1,6}\s+)?[*_]{0,3}(finding|issue)[*_]{0,3}\s*:[*_]{0,3}"
+                      r"\s+(?![*_`]*(?:" + _NIL + r"\b[*_`]*" + _TAIL + r"|(?:no|0|zero)[ \t]+" +
+                      _THING + r"\b))\S", re.I)
+# A PLAIN ZERO ABOUT THE WHOLE ANSWER, and nothing less: "findings: 0", "No findings.", "0 issues
+# found". "No findings of HIGH severity", "Findings: 0 HIGH, 2 MED", "Claim 2 holds: no issues" and
+# "No issues." under a heading for one claim or file are not one (reviews 2026-12-22: each hid
+# findings). When in doubt the answer is NOT COUNTED, never zero.
+_MARK = r"[ \t]*(?:[-*_#>`]+[ \t]*)*"
+ZERO_LABEL = re.compile(r"(?:^" + _MARK + r"|[.;:][ \t]+[*_`]*)(?:(?:total|all|overall)[ \t]+)?" + _THING +
+                        r"[*_`]*[ \t]*:[*_`]*[ \t]*[*_`]*(?:" + _NIL + r"|(?:no|0|zero)[ \t]+" + _THING +
+                        r")\b[*_`]*" + _TAIL, re.I)
+ZERO_SENTENCE = re.compile(r"^" + _MARK + r"(?:I[ \t]+(?:found|have|see)[ \t]+|there[ \t]+(?:are|were)[ \t]+)?"
+                           r"(?:no|0|zero)[*_`]*[ \t]+" + _THING + r"\b" + _TAIL, re.I)
+ZERO_ALONE = re.compile(r"^" + _MARK + _NIL + r"\b[*_`]*" + _TAIL, re.I)
+ZERO_HEAD = re.compile(r"^\s{0,3}#{1,6}\s+[*_]*(?:\d{1,2}[.)]\s+)?(?:(?:review|all)\s+)?findings?\b", re.I)
+# A line, or a heading over it, that is about one claim, question or file.
+ONE_PART = re.compile(r"^" + _MARK + r"(?:claims?|questions?|parts?|items?|checks?|files?|sections?|steps?)"
+                      r"[ \t]*#?\d", re.I)
+ONE_PART_ALONE = re.compile(ONE_PART.pattern + r"{1,3}[*_`:. \t]*$", re.I)
+A_FILE = re.compile(r"[A-Za-z_][\w-]*\.[A-Za-z]{1,8}\b")
+# Signs of a finding in some layout, whatever else the answer says. `HIGH: none` is not one.
+SEVERITY_LINE = re.compile(r"^[ \t]*[-*_#>\[( \t]*(?:CRITICAL|HIGH|MEDIUM|MED|LOW)\b"
+                           r"(?![ \t]*[*_`]*[ \t]*[:=\u2013\u2014-]*[*_`]*[ \t]*[*_`]*(?i:" + _NIL + r"\b[*_`]*" +
+                           _TAIL + r"))", re.M)
+FINDING_SIGN = re.compile(r"\bseverity\b[*_`:= \t]{1,8}(?:critical|high|medium|med|low)\b|"
+                          r"\b[1-9]\d*[ \t]+(?-i:CRITICAL|HIGH|MEDIUM|MED|LOW)\b|"
+                          r"^[ \t]*[-*]?[ \t]*\**wrong if\**[ \t]*:", re.I | re.M)
+VERIFICATION = re.compile(r"^\s{0,3}(?:#{1,6}\s+[*_]*verification\b|[*_]{2,3}verification[*_: ]*$)", re.I)
+BOLD_HEAD = re.compile(r"^\s{0,3}[*_]{2,3}(?:review\s+)?(?:findings?|issues?|review)\b[^\n]{0,60}[*_]{2,3}:?\s*$",
+                       re.I)
 ITEM_BUL = re.compile(r"^[-*]\s+(.*)$")
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s")
 FILE_LINE = re.compile(r"([A-Za-z0-9_.][A-Za-z0-9_./\\-]*\.[A-Za-z0-9]{1,8}):(\d{1,6})"
@@ -155,43 +179,116 @@ def _fenced(lines):
     return out
 
 
-def without_verification(lines):
-    """The answer minus its `## Verification` section: the lines a seat copies there (a numbered
-    line, a bullet) are the proof of reading, never findings. The section ends at a heading that
-    names findings, else at the next heading; with neither, nothing is cut."""
-    for i, ln in enumerate(lines):
-        if VERIFICATION.match(ln):
-            for pattern in (FINDINGS_HEAD, HEADING):
-                for j in range(i + 1, len(lines)):
-                    if pattern.match(lines[j]):
-                        return lines[:i] + lines[j:]
-            break
+_COPY_LEAD = re.compile(r"^\W*(?:[\w./\\-]+\W+)?(?:lines?\W*)?\d*\W*$")
+
+
+def _copied(lines, planted):
+    """Indexes of the lines that ARE a planted line: its text, with at most markup, a path and a
+    line number before it. The first place only, and never a `> ` line: quoting it is evidence."""
+    out = set()
+    for text in planted or ():
+        want = D.norm(D.unwrap_code(text))
+        if not want:
+            continue
+        for i, ln in enumerate(lines):
+            if i in out or QUOTE_LINE.match(ln):
+                continue
+            have = D.norm(ln)
+            at = have.find(want)
+            if at != -1 and not have[at + len(want):].strip("`*_\"' .") and _COPY_LEAD.match(have[:at]):
+                out.add(i)
+                break
+    return out
+
+
+def without_verification(lines, planted=()):
+    """The answer minus the proof of reading: the `## Verification` section, up to the next
+    heading, and every planted line the seat copied (`planted`: their texts). A copied line may
+    look like a bullet, a numbered item, a heading or a fence; it is none of them. With no heading
+    after the section it ends at the last copied line."""
+    copied = _copied(lines, planted)
+    lines = ["" if i in copied else ln for i, ln in enumerate(lines)]
+    fl = _fenced(lines)
+    for i, (ln, inf) in enumerate(fl):
+        if inf or not VERIFICATION.match(ln):
+            continue
+        for j in range(i + 1, len(fl)):
+            if not fl[j][1] and (HEADING.match(lines[j]) or BOLD_HEAD.match(lines[j])):
+                return lines[:i] + lines[j:]
+        return lines[:i] + lines[max([i] + [c for c in copied if c > i]) + 1:]
     return lines
 
 
-def split_findings(text):
-    """Numbered items (`1.`, `1)`, `### 1.`, bold or not, `Finding 1:`) outside fences are
-    findings; with none, `Finding:` lines are; with none of those, top-level bullets are. Among
-    numbered items a `Finding:` line starts its own finding when it cites a place the item above
-    does not. A bullet that only carries a label (`- Why:`, `- Check:` ...) continues the finding
-    above it. Nothing inside a fence, or in the Verification section, starts a finding."""
-    fl = _fenced(without_verification((text or "").splitlines()))
-    numbered = any(ITEM_NUM.match(ln) for ln, inf in fl if not inf)
-    worded = not numbered and any(ITEM_ONE.match(ln) for ln, inf in fl if not inf)
+def _places(text):
+    return [(m.group(1).replace("\\", "/").lower(), int(m.group(2)), int(m.group(3) or m.group(2)))
+            for m in FILE_LINE.finditer(text)]
 
-    def starts_item(ln):
-        if numbered:
-            if ITEM_ONE.match(ln) and cur is not None:
-                here = {m.group(0) for m in FILE_LINE.finditer(ln)}
-                return bool(here) and FILE_LINE.search("\n".join(cur)) is not None and not (
-                    here & {m.group(0) for m in FILE_LINE.finditer("\n".join(cur))})
-            return bool(ITEM_NUM.match(ln) or ITEM_ONE.match(ln))
-        if worded:
-            return bool(ITEM_ONE.match(ln))
+
+def _same_place(a, b):
+    """`scripts/a.py:3-5` and `a.py:3` are one place: one path ends the other, the lines overlap."""
+    return ((a[0] == b[0] or a[0].endswith("/" + b[0]) or b[0].endswith("/" + a[0]))
+            and a[1] <= b[2] and b[1] <= a[2])
+
+
+def _is_numbered(ln):
+    return bool(ITEM_NUM.match(ln) or ITEM_NAMED.match(ln))
+
+
+def _numbered_steps(fl):
+    """Indexes of numbered lines that are the steps of a bare `Check:` line (`1.` right under it)."""
+    out, on = set(), False
+    for i, (ln, inf) in enumerate(fl):
+        if inf or not ln.strip():
+            on = False
+            continue
+        m = ITEM_NUM.match(ln)
+        if m and not on:
+            above = REPRO.match(fl[i - 1][0]) if i else None
+            on = bool(above and not above.group(2).strip() and m.group(1) == "1")
+        if m and on:
+            out.add(i)
+    return out
+
+
+def _other_finding(fl, i, cur):
+    """Does the `Finding:` line at `i`, inside the item `cur`, start a finding of its own? Yes after
+    an item that began the same way; else when it (or the lines right under it) cites a place the
+    item does not. An indented line, and an `Issue:` label, belong to the item."""
+    word = ITEM_ONE.match(fl[i][0]).group(1).lower()
+    first = ITEM_ONE.match(cur[0])
+    if first and first.group(1).lower() == word:
+        return True
+    if fl[i][0][:1].isspace() or word == "issue":
+        return False
+    here = _places(fl[i][0])
+    for ln, inf in fl[i + 1:]:
+        if here or inf or not ln.strip() or HEADING.match(ln) or _is_numbered(ln) or ITEM_ONE.match(ln):
+            break
+        here = _places(ln)
+    above = _places("\n".join(cur))
+    return bool(here and above) and not any(_same_place(x, y) for x in here for y in above)
+
+
+def split_findings(text, planted=()):
+    """Numbered items (`1.`, `1)`, `### 1.`, bold or not, `Finding 1:`, `### F1`) outside fences are
+    findings; with none, `Finding:` lines are; with none of those, top-level bullets are. A
+    `Finding:` line among numbered items: see `_other_finding`. The numbered steps of a `Check:` and
+    a bullet that only carries a label (`- Why:`, `- Check:` ...) continue the finding above them.
+    Nothing inside a fence, in the Verification section or copied for it starts a finding."""
+    fl = _fenced(without_verification((text or "").splitlines(), planted))
+    steps = _numbered_steps(fl)
+    named = any(not inf and i not in steps and (_is_numbered(ln) or ITEM_ONE.match(ln))
+                for i, (ln, inf) in enumerate(fl))
+
+    def starts_item(i, ln):
+        if named:
+            if ITEM_ONE.match(ln):
+                return cur is None or _other_finding(fl, i, cur)
+            return i not in steps and _is_numbered(ln)
         return bool(ITEM_BUL.match(ln)) and not LABEL_BULLET.match(ln)
     out, cur = [], None
-    for ln, inf in fl:
-        if not inf and starts_item(ln):
+    for i, (ln, inf) in enumerate(fl):
+        if not inf and starts_item(i, ln):
             if cur is not None:
                 out.append(cur)
             cur = [ln]
@@ -206,6 +303,30 @@ def split_findings(text):
     if cur is not None:
         out.append(cur)
     return ["\n".join(b) for b in out]
+
+
+def says_zero(text, planted=()):
+    """True only when the answer says, about the whole of itself, that it has no findings, and
+    nothing in it looks like one."""
+    lines = [ln for ln, inf in _fenced(without_verification((text or "").splitlines(), planted))
+             if not inf]
+    said = "\n".join(lines)
+    if SEVERITY_LINE.search(said) or FINDING_SIGN.search(said):
+        return False
+    part = under = False        # under a heading about one claim or file / under "Findings"
+    for ln in lines:
+        if HEADING.match(ln):
+            part = bool(ONE_PART.match(ln) or A_FILE.search(ln))
+            under = bool(ZERO_HEAD.match(ln))
+        elif ONE_PART_ALONE.match(ln):
+            part = True
+        if part or ONE_PART.match(ln):
+            continue
+        if ZERO_LABEL.search(ln) or ZERO_SENTENCE.match(ln) or (under and ZERO_ALONE.match(ln)):
+            return True
+        if ln.strip() and not HEADING.match(ln):
+            under = False
+    return False
 
 
 class _Files(object):
@@ -531,9 +652,10 @@ def assess_finding(block, files):
             "reproduction_step": repro, "reproduction_run_by_consult": False}
 
 
-def analyze(text, repo=None, named=()):
+def analyze(text, repo=None, named=(), planted=()):
+    """`planted`: the texts of the lines this seat was asked to copy (its proof of reading)."""
     files = _Files(repo, named)
-    out = [assess_finding(b, files) for b in split_findings(text)]
+    out = [assess_finding(b, files) for b in split_findings(text, planted)]
     counts = {QUOTE_VERIFIED: 0, SEARCH_VERIFIED: 0, CHECK_PROPOSED: 0, OPINION_DECLARED: 0,
               OPINION_UNDECLARED: 0}
     for f in out:
@@ -545,12 +667,8 @@ def analyze(text, repo=None, named=()):
                for k in ("struck_quote", "search_found_hits", "search_struck",
                          "quote_far_from_cited_line", "no_reasoning", "no_falsifier",
                          "format_gap")}
-    # ZERO RECOGNISED IS NOT ZERO FOUND: "0 findings" is said only when the answer says so itself,
-    # outside fences and the Verification section, and no line opens with a severity.
-    said = "\n".join(ln for ln, inf in _fenced(without_verification((text or "").splitlines()))
-                     if not inf)
-    unrecognised = bool(not out and said.strip()
-                        and (not SAYS_NONE.search(said) or SEVERITY_LINE.search(said)))
+    # ZERO RECOGNISED IS NOT ZERO FOUND: "0 findings" is said only when the answer says so itself.
+    unrecognised = bool(not out and (text or "").strip() and not says_zero(text, planted))
     return {"policy": dict(EVIDENCE_POLICY), "findings": out, "counts": counts,
             "flags": flagged, "total": len(out), "unrecognised": unrecognised}
 

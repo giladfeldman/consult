@@ -42,7 +42,7 @@ if (-not [System.IO.Path]::IsPathRooted($HomeDir)) {
 
 # PowerShell drops a no-break space (and the other space-like characters) at the end of a folder
 # name in some calls and keeps it in others, so the copy landed and the clean-up then failed.
-if ($HomeDir.TrimEnd('\', '/') -match '[^\S ]$') {
+if ($HomeDir.TrimEnd('\', '/') -match '[^\S ][ .]*$') {
     [Console]::Error.WriteLine("-HomeDir ends in a space-like character (for example a no-break space), which PowerShell does not handle reliably. Nothing was installed. Use install.sh in Git Bash, or a folder without that character.")
     exit 2
 }
