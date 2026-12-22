@@ -905,6 +905,11 @@ def named_not_checked(named, repo, challenge):
                 out.add(rel)
         else:
             out.add(os.path.abspath(p_).replace("\\", "/"))
+    # A BYTE-IDENTICAL TWIN OF A CHECKED FILE IS CHECKED (d-de1aca): a line both hold is planted
+    # once, so the second file could never get one and every such round ended in exit 6.
+    if out and repo:
+        read = {_file_sha256(os.path.join(repo, f)) for f in got} - {None}
+        out = {f for f in out if _file_sha256(os.path.join(repo, f)) not in read}
     return sorted(out)
 
 
@@ -1798,6 +1803,14 @@ def effort_for(cfg, name, cli_spec=None, stands_in_for=None):
             if k and levels.get(k):
                 return levels[k], label
     return None, None
+
+
+def stated_effort(cfg, name, stands_in_for=None):
+    """(level, source) this round runs a seat at: a debate judge's own level, else effort_for."""
+    ov = cfg.get("_effort_override") or {}
+    if ov.get(name) or ov.get(stands_in_for):
+        return ov.get(name) or ov[stands_in_for], "debate.judge_effort"
+    return effort_for(cfg, name, cli_spec=cfg.get("_effort_spec"), stands_in_for=stands_in_for)
 
 
 def missing_effort(cfg, names, cli_spec=None):
@@ -2777,6 +2790,20 @@ def build_roster(cfg, requested=None, probe_seats=True, substitute_auth=False, a
             # sol walled gave sol->agy and no opus. Same for `sonnet,opus` with sonnet down.
             if cand != key and cand in asked_by_name:
                 continue
+            # A SUBSTITUTE RUNS AT THE EFFORT ASKED FOR, OR NOT AT ALL (d-ee47f9): one whose tool
+            # takes no such level (OpenCode takes none) crashed inside dispatch. It is skipped
+            # here, by name, before consent is asked for it or anything is sent to it.
+            if cand != key:
+                _lvl, _src = stated_effort(cfg, cand, key)
+                try:
+                    if _lvl:
+                        effort_argv(cfg["seats"][cand], cand, level=_lvl)
+                except ValueError as e:
+                    report.append({"seat": cand, "provider": cfg["seats"][cand]["provider"],
+                                   "display": cfg["seats"][cand]["display"], "ok": False,
+                                   "verdict": "SKIPPED_EFFORT",
+                                   "reason": "%s (from %s)" % (e, _src)})
+                    continue
             bill = cfg["seats"][cand].get("billing")
             if probe_seats and bill in walled_billing:
                 report.append({"seat": cand, "provider": cfg["seats"][cand]["provider"],
@@ -3170,10 +3197,69 @@ def record_consent(cfg, seat_names):
         appr = data.setdefault("approved", {})
         for n in seat_names:
             seat = cfg["seats"].get(n) or {}
+            old = appr.get(n) if isinstance(appr.get(n), dict) else {}
             appr[n] = {"provider": seat.get("provider"), "cli": seat.get("cli"),
                        "fingerprint": consent_fingerprint(seat, cfg),
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            if old.get("cli") == seat.get("cli"):    # the same tool keeps its version history
+                appr[n].update({k: old[k] for k in ("cli_version", "cli_history") if k in old})
         _write_json(CONSENT_PATH, data)
+
+
+# A TOOL'S VERSION IS DOCUMENTED, NEVER A REASON TO ASK AGAIN (owner, 2026-12-20). Consent is
+# bound to where the brief goes (consent_fingerprint, which holds no version); the version each
+# seat ran with is kept beside it, with every change, and in each round's seat rows.
+CLI_HISTORY_MAX = 50
+_VERSION = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?)")
+_cli_versions = {}
+
+
+def cli_version(cfg, name):
+    """What the seat's tool answers to `--version` (nothing is sent to a provider), or None.
+    Asked once per tool in this process; a tool that cannot say never stops a round."""
+    try:
+        path, _how = seat_binary(cfg, name)
+        if not path:
+            return None
+        if path not in _cli_versions:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            out, _err, rc, late = launch_seat([path, "--version"], STATE_DIR, 60,
+                                              build_env(cfg["seats"][name], cfg))
+            m = _VERSION.search(out or "") if rc == 0 and not late else None
+            _cli_versions[path] = m.group(1) if m else None
+        return _cli_versions[path]
+    except Exception:  # noqa: BLE001 -- documentation only; the row then says the version is unknown
+        return None
+
+
+def note_cli_versions(cfg, names):
+    """{seat: version}. Keeps the version in each seat's consent record; a change is added to the
+    record's history and said in one line. Never creates a consent."""
+    got = {n: cli_version(cfg, n) for n in names}
+    changed = {}
+    try:
+        with _FileLock(CONSENT_PATH):
+            data = _load_consent()
+            dirty = False
+            for n, now in got.items():
+                rec = (data.get("approved") or {}).get(n)
+                if not now or not isinstance(rec, dict) or rec.get("cli_version") == now:
+                    continue
+                was = rec.get("cli_version")
+                rec["cli_version"], dirty = now, True
+                if was:
+                    rec["cli_history"] = ((rec.get("cli_history") or []) + [{
+                        "from": was, "to": now,
+                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}])[-CLI_HISTORY_MAX:]
+                    changed.setdefault((rec.get("cli"), was, now), []).append(n)
+            if dirty:
+                _write_json(CONSENT_PATH, data)
+    except Exception as e:  # noqa: BLE001 -- a record that cannot be written must not stop a round
+        print("consult: the tool versions could not be recorded (%s)" % e)
+        return got
+    for (cli, was, now), seats in sorted(changed.items(), key=str):
+        print("consult: %s %s -> %s, consent carried over (%s)" % (cli, was, now, ", ".join(seats)))
+    return got
 
 
 def disclosure(cfg, names, out_dir, extra_dirs=()):
@@ -3408,7 +3494,7 @@ def checkpoint_seat(out_dir, idx, res, stage=None):
             "stream_errors": res.get("stream_errors"),
             "substituted_for": res.get("substituted_for"),
             "model": res.get("model"), "effort": res.get("effort"), "served": res.get("served"),
-            "effort_warning": res.get("effort_warning"),
+            "effort_warning": res.get("effort_warning"), "cli_version": res.get("cli_version"),
             # What a --resume checks before it reuses the answer: the bytes written now.
             "sha256": _file_sha256(os.path.join(stage or out_dir,
                                                 _seat_stem(idx, res["seat"]) + ".md")),
@@ -3917,12 +4003,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     def _effort_kw(entry):
         """The seat's stated effort (a substitute: the one asked for the request it stands in
         for); nothing when no source states one, so a library caller keeps the older lookup."""
-        _ov = cfg.get("_effort_override") or {}
-        if _ov.get(entry["seat"]) or _ov.get(entry.get("substituted_for")):
-            return {"effort": _ov.get(entry["seat"]) or _ov[entry["substituted_for"]],
-                    "effort_source": "debate.judge_effort"}
-        lvl, src = effort_for(cfg, entry["seat"], cli_spec=cfg.get("_effort_spec"),
-                              stands_in_for=entry.get("substituted_for"))
+        lvl, src = stated_effort(cfg, entry["seat"], entry.get("substituted_for"))
         return {"effort": lvl, "effort_source": src} if lvl else {}
 
     _redraw_lock = __import__("threading").Lock()
@@ -3965,6 +4046,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     # most of a working day. Threads are correct here: subprocess.run releases the GIL, and
     # each seat writes only its own files.
     results = [None] * len(roster)
+    _versions = note_cli_versions(cfg, [e["seat"] for e in roster
+                                        if (done.get(e["seat"]) or {}).get("verdict") != V.OK])
     try:
         if len(roster) > 1 and not os.environ.get("CONSULT_SERIAL"):
             import threading
@@ -3984,6 +4067,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                                            redraw=_redraw_for(entry["seat"]),
                                            **_effort_kw(entry))
                     results[idx]["substituted_for"] = entry.get("substituted_for")
+                    results[idx]["cli_version"] = _versions.get(entry["seat"])
                     # A seat stopped by an interrupt is not a result: writing it would leave a
                     # "not started" row for a --resume to read as an answer that failed.
                     if _rid in _STOPPED_ROUNDS and results[idx].get("verdict") != V.OK:
@@ -4040,6 +4124,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                                           redraw=_redraw_for(entry["seat"]),
                                           **_effort_kw(entry))
                     results[i]["substituted_for"] = entry.get("substituted_for")
+                    results[i]["cli_version"] = _versions.get(entry["seat"])
                     write_seat_result(out_dir, i + 1, results[i], stage=_stage)
                     checkpoint_seat(out_dir, i + 1, results[i], stage=_stage)
                 except Exception as e:  # noqa: BLE001 -- a crashed seat becomes a refusal row, never a missing row
@@ -4241,7 +4326,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                     "stderr_warning", "exit_warning", "stream_errors", "proof",
                     "plan_file_warning",
                     "attempts", "first_attempt_verdict", "served_provider", "resumed",
-                    "evidence", "model", "effort", "served", "effort_warning")}
+                    "evidence", "model", "effort", "served", "effort_warning",
+                    "cli_version")}
                   for r in results],
         "probes": meta.get("probes", []),
         "caller": (cfg.get("_caller") or {}).get("key", "unknown"),
@@ -4514,6 +4600,8 @@ def ran_line(row):
     sv = row.get("served") or {}
     if sv:
         out += "; the tool reports model %s, effort %s" % (sv.get("model", "?"), sv.get("effort", "?"))
+    if row.get("cli_version"):
+        out += "; tool version %s" % row["cli_version"]
     if row.get("effort_warning"):
         out += "; WARNING %s" % row["effort_warning"]
     return out
@@ -4795,12 +4883,14 @@ def main(argv=None):
                                                        + [V._norm_quote(c["text"]) for c in _shown]))
             _shown.extend(new)
             return new or None
+        _ver = note_cli_versions(cfg, [key]).get(key)
         try:
             r = run_seat(cfg, key, safe_brief, nonce, repo=a.repo, challenge=challenge,
                          redraw=_redraw if challenge else None, effort=_lvl, effort_source=_src)
         except ProjectConfigRefused as e:
             print("consult: NOT SENT -- %s %s" % (key, e))
             return 3
+        r["cli_version"] = _ver
         out = os.path.join(a.out_dir, "%s.md" % key)
         with io.open(out, "w", encoding="utf-8") as fh:
             fh.write(r["text"] or "")

@@ -84,6 +84,12 @@ suite on disk is listed here (a test checks that the list is complete):
   each answer was graded on, Codex's banner read before stderr is cut, the guard judge's effort,
   the judge-effort warning, named files outside `--repo`, effort-spec typos and config aliases;
   mutations RV1-RV10
+- `test_student_conditions_20261222.py` - the free seat in a folder with its own `opencode.json`,
+  never the caller's own free model, and consent that only the user can give; mutations SC1-SC5
+- `test_findings_layouts_20261222.py` - bold and worded findings are counted, an unknown layout is
+  never "0 findings"; mutations FL1-FL3
+- `test_small_debts_20261222.py` - tool versions kept beside the consent, a substitute without the
+  stated effort skipped by name, identical named files, `install.ps1`'s home; mutations SD1-SD8
 - `test_drift_forbidden_20261219.py` - `model_drift --probe-next` never contacts a seat a
   `forbidden` rule names
 - `test_model_drift_skip_20261219.py` - `model_drift --scan` honours the configured skip list (a
@@ -148,5 +154,5 @@ suite on disk is listed here (a test checks that the list is complete):
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 383 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 399 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

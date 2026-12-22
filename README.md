@@ -304,7 +304,9 @@ files in seconds, which is the point.
   also holds each round's answer key; consult warns when it sits inside a folder the seats are given.
 - Nothing else is sent anywhere. consult has no server and collects nothing.
 - Your consent is asked once per model and stored in consult's state folder (`config` command shows
-  where). Round files stay in the folder you name until you delete them.
+  where). The record also keeps the version of each tool. An update of a tool does not ask you again;
+  consult prints one line that says so. A changed provider, command or argument does ask again.
+- Round files stay in the folder you name until you delete them.
 
 ## Using it from a terminal
 

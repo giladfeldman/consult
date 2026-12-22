@@ -27,6 +27,7 @@ import pytest  # noqa: E402
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_consent: run with the real consent check")
+    config.addinivalue_line("markers", "real_cli_version: run with the real tool-version check")
 
 
 @pytest.fixture(autouse=True)
@@ -48,4 +49,13 @@ def _consent_granted(request, monkeypatch):
         return
     import consult
     monkeypatch.setattr(consult, "consented", lambda cfg, name, **kw: True)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_real_cli_version(request, monkeypatch):
+    """No test starts this machine's real model tools to ask their version."""
+    import consult
+    if not request.node.get_closest_marker("real_cli_version"):
+        monkeypatch.setattr(consult, "cli_version", lambda cfg, name: None, raising=False)
     yield

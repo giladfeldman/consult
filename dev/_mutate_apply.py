@@ -601,7 +601,7 @@ MUTATIONS = {
     # C12 a quote far from its cited line is not flagged
     "C12": [('    if any(c.get("far") for c in ok_quotes):', '    if False:')],
     # C13 a heading-style numbered finding is not an item (it is dropped)
-    "C13": [('ITEM_NUM = re.compile(r"^\\s{0,3}(?:#{1,6}\\s+)?(\\d{1,3})', 'ITEM_NUM = re.compile(r"^\\s{0,3}(\\d{1,3})')],
+    "C13": [('ITEM_NUM = re.compile(r"^\\s{0,3}(?:#{1,6}\\s+)?', 'ITEM_NUM = re.compile(r"^\\s{0,3}')],
     # C14 a numbered line inside a fence switches the answer to numbered mode
     "C14": [('    numbered = any(ITEM_NUM.match(ln) for ln, inf in fl if not inf)', '    numbered = any(ITEM_NUM.match(ln) for ln, inf in fl)')],
     # C15 a ~~~ fence is not a fence
@@ -968,7 +968,7 @@ MUTATIONS = {
     "OD10": [('            res["effort_warning"] = ("asked for effort %s, the tool reports %s"',
               '            res["_effort_unsaid"] = ("asked for effort %s, the tool reports %s"')],
     # OD11 a bare --effort overrides the judge's own level
-    "OD11": [('        if _ov.get(entry["seat"]) or _ov.get(entry.get("substituted_for")):', "        if False:")],
+    "OD11": [('    if ov.get(name) or ov.get(stands_in_for):', "    if False:")],
     # --- 2026-12-20: cross-model review of 1.2 (tests/test_review_r1_20261220.py)
     'RV1': [('_graded.get(_e["seat"], challenges.get(_e["seat"])))})', 'challenges.get(_e["seat"]))})')],
     'RV2': [('r.get("challenge_used", challenge))', 'challenge)')],
@@ -980,6 +980,23 @@ MUTATIONS = {
     'RV8': [('        if k != "*" and (resolve_alias(cfg, k) or k) not in cfg["seats"]:', '        if False:')],
     'RV9': [('if not str(k).startswith("_")), "config \'effort\'")', 'if False), "config \'effort\'")')],
     'RV10': [('{((resolve_alias(cfg, k) if k != "*" else None) or k): v', '{k: v')],
+    # --- 2026-12-22: 1.2.1 (tests/test_student_conditions, test_findings_layouts, test_small_debts)
+    "SC1": [('    if repo and seat.get("cwd") == "scratch":\n        name_project_folder', '    if False:\n        name_project_folder')],
+    "SC2": [('    avoid_caller_model(cfg, caller_model)\n    cfg["_effort_spec"]', '    cfg["_effort_spec"]')],
+    "SC3": [('            for key in ("argv", "probe_argv"):\n                seat[key]', '            for key in ("argv",):\n                seat[key]')],
+    "SC4": [('    print("consult: STOP AND ASK THE USER. Only', '    print("consult: Only')],
+    "SC5": [('    if not re.search(r"\\d", mine):', '    if False:')],
+    "FL1": [('    worded = not numbered and any(', '    worded = False and any(')],
+    "FL2": [('    if res.get("unrecognised"):', '    if False:')],
+    "FL3": [('                        and not SAYS_NONE.search(text or ""))', '                        )')],
+    "SD1": [('                    rec["cli_history"] = (', '                    rec["_dropped"] = (')],
+    "SD2": [('                if not now or not isinstance(rec, dict) or', '                if not isinstance(rec, dict) or')],
+    "SD3": [('            if old.get("cli") == seat.get("cli"):', '            if False:')],
+    "SD4": [('m = _VERSION.search(out or "") if rc == 0 and not late else None', 'm = _VERSION.search(out or "")')],
+    "SD5": [('                    results[idx]["cli_version"] = _versions.get(entry["seat"])\n', '')],
+    "SD6": [('                    if _lvl:\n                        effort_argv(cfg["seats"][cand], cand, level=_lvl)', '                    pass')],
+    "SD7": [('    if out and repo:\n        read =', '    if False:\n        read =')],
+    "SD8": [('''$HomeDir.TrimEnd('\\', '/') -match''', '$false -and $HomeDir -match')],
 }
 
 

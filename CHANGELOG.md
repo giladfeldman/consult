@@ -20,6 +20,19 @@ student conditions).
   "0 finding(s)". An answer that cites file lines in a layout consult does not know now says
   `findings NOT COUNTED` instead of zero.
 
+And four smaller ones:
+
+- **Tool versions are documented, and an update never asks for consent again.** The version of each
+  seat's command-line tool is kept in the consent record with a history of changes, and in every seat
+  row of `ROUND.json`. A change prints one line, `claude 2.1.348 -> 2.1.354, consent carried over`.
+  A changed provider, command or argument still asks.
+- **A substitute that cannot run at the effort you asked for is skipped by name**
+  (`SKIPPED_EFFORT`), before it is contacted, and the next one is tried. It used to end in `CRASHED`.
+- **Two named files with the same content count as one.** A round no longer ends in exit 6 because
+  the second of two identical files got no planted line.
+- **`install.ps1` refuses a home folder whose name ends in a no-break space** (exit 2, nothing
+  written). PowerShell drops that character in some calls, so the copy landed and the clean-up failed.
+
 ## 1.2.0 - 2026-12-20
 
 - **Cross-model review of 1.2 (Sonnet, 2026-12-20), fixed before release.** Exit 6 is judged on
