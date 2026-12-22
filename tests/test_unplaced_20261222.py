@@ -236,6 +236,12 @@ def test_a_lost_finding_shows_in_every_spelling_of_its_severity(lead, place):
     "### Finding: a.py:3 loses the lock\nCheck: pytest\n\n### Finding: b.py:4 is slow\nCheck: pytest\n\nfindings: 2",
     "**Findings**\n\n**High priority**\n\n1. a.py:3 is wrong.\n\n**Pushback**\n\n- the brief is wrong\n\nfindings: 1",
     "## Findings\n\nOne, in the parser.\n\n## The lock\n\n1. a.py:3 is wrong.\n\nfindings: 1",
+    "### 1. Issues with the lock\n- File: a.py:3\n- Check: pytest\n\nfindings: 1",
+    "**1. Issues with the lock**\n- Why: it is.\n\nfindings: 1",
+    "## Findings\n\n### 1. Issues with retries in a.py:3\nCheck: pytest\n\nfindings: 1",
+    "## Findings\n\n### Blockers\n- None.\n\n### Non-blocking\n1. a.py:3 drops a row.\n\nfindings: 1",
+    "1. a.py:3 drops a row.\n\n## Blockers\n\n- None.\n\nfindings: 1",
+    "## Blockers\n- None found.\n\n## Non-blocking findings\n1. a.py:3 logs it.\nCheck: pytest\n\nfindings: 1",
     "I read a.py:3 first.\n\n## Details\n\n1. a.py:3 is wrong.\n\nfindings: 1",
     "**Findings**\n\n**1. a.py:3 is wrong**\n- Why: it is.\n\n**Notes**\n\n- High-level design in b.py:4 is fine.\n\nfindings: 1"])
 def test_an_ordinary_answer_that_was_counted_in_full_is_silent(text):
@@ -262,6 +268,8 @@ PROOF = "## Verification\n\nCONSULT-765F8164000CB005\n\n"
     "## Blockers\n\n- The lock is never released.", PROOF + "## Blockers\n\n- High - a.py:3 loses the lock.",
     PROOF + "**Main issues**\n\n- a.py:3 loses the lock.", "# Review\n\n## Findings: 1\n\n- a.py:3 loses the lock.",
     "**Findings**\n\n**High priority**\n\n- a.py:3 loses the lock.", "## 2. Findings\n\n- the lock is lost",
+    "## Findings\n\n## Blocker\n\n- a.py:3 loses the lock.",
+    "## Findings\n\n### Blockers\n\n### Non-blocking\n- a.py:3 drops a row.",
     "**Findings**\n\n**a.py:3 loses the lock.**\nWhy: two workers can take it."])
 @pytest.mark.parametrize("head", ["## Checks passed", "## Not blockers", "**Checks passed**"])
 def test_the_findings_section_is_found_under_its_usual_names(lost, head):

@@ -422,9 +422,10 @@ ANY_SEVERITY = re.compile(r"[(\[|][*_` \t]*(?:critical|high|medium|med|low|major
                           r"\b(?:critical|high|medium|low)[- ]severity\b|^[-*_#> \t]*(?:major|minor|blocker)[*_]*:", re.I)
 GRADED = re.compile(r"^[-*_#>|\[( \t]*(?:(?:CRITICAL|HIGH|MEDIUM|MED|LOW)\b|(?:Critical|High|Medium|Med|Low)[*_ \t]*[\])|:])")
 # A heading or bold label over the findings: `## Findings: 2`, `**Main issues**`; not `## Non-issues`.
-OVER_FINDINGS = re.compile(r"^\s{0,3}(?:#{1,6}[ \t]+[*_]*|[*_]{2,3})(?:\d{1,2}[.)][ \t]+)?"
+OVER_FINDINGS = re.compile(r"^\s{0,3}(?:#{1,6}[ \t]+[*_]*|[*_]{2,3})(?:\d{1,2}[.)][ \t]+(?=\w+[^A-Za-z\n]*$))?"
                            r"(?:(?:review|main|release|open|key)[ \t]+)?(?:findings|issues|blockers)\b", re.I)
-ONLY_SEVERITY = re.compile(r"^[\W_]*(?:critical|high|medium|med|low|major|minor)(?:[- ](?:severity|priority))?[\W_]*$", re.I)
+ONLY_SEVERITY = re.compile(r"^[\W_]*(?:critical|high|medium|med|low|major|minor|blocker)(?:[- ](?:severity|priority))?[\W_]*$", re.I)
+NONE_HERE = re.compile(r"^\W*(?:none|nothing|n/a)(?:[ \t]+(?:found|to report))?\W*$", re.I)
 BOLD_LABEL = re.compile(r"^\s{0,3}[*_]{2,3}[^*_\n]{1,80}[*_]{2,3}:?\s*$")
 MAX_CLAIM_LINE = 5000
 MAX_SEEN = 300
@@ -553,7 +554,9 @@ def outside_findings(text, blocks, planted=()):
     for i, (ln, inf) in enumerate(fl):
         head = HEADING.match(ln) if not inf else None
         if not inf and OVER_FINDINGS.match(ln) and (head or BOLD_LABEL.match(ln)):
-            level = len(head.group(0).split()[0]) if head else 7
+            mine = len(head.group(0).split()[0]) if head else 7
+            if level is None or mine <= (2 if level == 7 else level):
+                level = mine        # `### Blockers` under `## Findings` is a part of that section
             continue
         if level is None:
             continue
@@ -578,6 +581,8 @@ def outside_findings(text, blocks, planted=()):
 
     def lost(ln):
         # A heading or a bold label over counted items is no finding; over none of them it may be one.
+        if NONE_HERE.match(ln):
+            return False
         if not re.search(r"[^\W\d]", ln) or DECLARED.match(ln) or away < len(blocks) and (HEADING.match(ln) or LABEL_ONLY.match(ln)):
             return False
         return bool(re.match(r"\s*(?:[-*+|#]|__)", ln)) or _claims(ln)
