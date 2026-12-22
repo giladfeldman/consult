@@ -35,7 +35,7 @@ COPIED = ["- **If you cannot ask** (no question tool, a one-shot run)", "3. A nu
 
 
 @pytest.mark.parametrize("line", COPIED)
-@pytest.mark.parametrize("shape", ["%s", "`a.py` line 9: %s", "`a.py` line 9:\n%s"])
+@pytest.mark.parametrize("shape", ["%s", "`a.py` line 9: %s", "1. `a.py` line 9: %s", "`a.py` line 9:\n%s"])
 @pytest.mark.parametrize("rest,n", [("findings: 0", 0), ("## Findings\n\nfindings: 0", 0),
                                     ("## Findings\n\n1. a.py:3 is wrong", 1),
                                     ("### 1. a.py:3 is wrong\n\n### 2. a review", 2)])
@@ -95,7 +95,7 @@ def test_headed_findings_without_punctuation_are_counted(text, n):
     ("1. scripts/a.py:3 the guard is inverted\n   Finding: scripts/b.py:9 relies on it", 1),
     ("1. a.py:3-5 is wrong\nFinding: a.py:3 divides by two", 1),
     ("1. scripts/a.py:3 is wrong\nFinding: a.py:3 divides by two", 1),
-    ("1. a.py:3 is wrong\nFinding: ba.py:3 divides by two", 2),
+    ("1. a.py:3 is wrong\n\nFinding: ba.py:3 divides by two", 2),
     ("Finding: one\na.py:3\n\nFinding: two\nb.py:4\n\nFinding: three\nc.py:5\n\n1. Claim 1 holds.", 4),
     ("1. a.py:3 is wrong\n\nFinding: another\nb.py:4 divides by two", 2),
     ("Finding: a.py:3 is wrong\nCheck:\n1. run it\n2. look at the output\n\nFinding: b.py:4 too", 2),

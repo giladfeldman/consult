@@ -282,25 +282,34 @@ class _FileLock(object):
         self.fd, self.token = None, uuid.uuid4().hex.encode("ascii")
 
     def __enter__(self):
-        start = time.time()
-        deadline = start + self.timeout
+        deadline, denied = time.time() + self.timeout, None
         while True:
             try:
                 self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                 os.write(self.fd, self.token)
                 return self
             except FileExistsError:
+                denied = None
                 if self._stale(self.path):
                     self._remove_stale()        # a crashed holder must not block forever
             except PermissionError:
                 # Windows, while another run deletes the file: over in moments. A folder that
                 # cannot be written gives the same error for good, so this wait is short.
-                deadline = min(deadline, start + 2.0)
+                denied = denied or time.time()
+                if time.time() - denied > 2.0:
+                    return self
             except OSError:
                 return self
             if time.time() > deadline:
                 return self                     # advisory: proceed unlocked
             time.sleep(0.01)
+
+    def _mine(self):
+        try:
+            with open(self.path, "rb") as fh:
+                return fh.read() == self.token
+        except OSError:
+            return False
 
     def _stale(self, path):
         try:
@@ -326,9 +335,7 @@ class _FileLock(object):
         if self.fd is not None:
             try:
                 os.close(self.fd)
-                with open(self.path, "rb") as fh:
-                    mine = fh.read() == self.token
-                if mine:        # taken over as stale: the lock is another run's now
+                if self._mine():        # else it was taken over as stale: another run's now
                     os.unlink(self.path)
             except OSError:
                 pass
@@ -356,7 +363,7 @@ class _ConsentLock(_FileLock):
 
     @property
     def held(self):
-        return self.fd is not None
+        return self.fd is not None and self._mine()
 
 
 def record_health(seat_name, verdict, seconds, note="", chars=0):
@@ -2544,9 +2551,17 @@ def model_id_key(value):
     return re.sub(r"[-:](?:20\d{6}|latest)$", "", re.sub(r"[-:]free$", "", key))
 
 
-def _maker(model_id):
-    """The leading word of a model id: `mimo` in `opencode/mimo-v2.6-flash-free`."""
-    return re.match(r"[a-z]*", model_id_key(model_id)).group(0)
+def same_model(a, b):
+    """Two ids name one model: equal keys, or one is the other with a maker's or a gateway's name in
+    front (`xiaomi-mimo-v2.6-flash`)."""
+    a, b = model_id_key(a), model_id_key(b)
+    return bool(a and b) and (a == b or any(x.endswith(sep + y) for x, y in ((a, b), (b, a)) for sep in "-.:"))
+
+
+def _may_be_same_model(mine, model_id):
+    """`mimo-2.6-flash` matches no id, but it names the family of `mimo-v2.6-flash`."""
+    family = re.match(r"[a-z]*", model_id_key(model_id)).group(0)
+    return not family or family in re.findall(r"[a-z]+", mine)
 
 
 def avoid_caller_model(cfg, caller_model):
@@ -2560,10 +2575,10 @@ def avoid_caller_model(cfg, caller_model):
     for name, seat in (cfg.get("seats") or {}).items():
         models = seat.get("free_models") if isinstance(seat, dict) else None
         current = seat_model(seat) if models else ""
-        if not models or model_id_key(current) != mine:
+        if not models or not same_model(current, mine):
             continue
         was = {key: list(seat.get(key) or []) for key in ("argv", "probe_argv")}
-        for other in (m for m in models if model_id_key(m) != mine):
+        for other in (m for m in models if not same_model(m, mine)):
             for key in ("argv", "probe_argv"):
                 seat[key] = [other if tok == current else tok for tok in was[key]]
             # The config was checked against `forbidden` with the first model; so is this one.
@@ -2583,14 +2598,14 @@ def same_model_label(cfg, caller, seat_names):
     if not re.search(r"\d", mine):
         mine = ""           # "unknown" or "my model" names no model; a real id carries a version
     same = [n for n in seat_names if mine and n != caller
-            and model_id_key(seat_model(cfg["seats"].get(n))) == mine]
+            and same_model(seat_model(cfg["seats"].get(n)), mine)]
     if same:
         labels.append("SAME-MODEL (%s runs the caller's own model, %s)" % (", ".join(same), mine))
     # A model ID was given and every seat's own id was compared with it. A name in prose, or an id
-    # of the same maker that matches nothing ("mimo-2.6-flash"), proves no difference.
+    # of the same family that matches nothing ("mimo-2.6-flash"), proves no difference.
     if (caller == "unknown" and re.match(r"^[a-z0-9.:-]+$", mine) and " " not in given.strip()
             and seat_names and all(
-                same or seat_model(cfg["seats"].get(n)) and _maker(seat_model(cfg["seats"].get(n))) != _maker(mine)
+                n in same or not _may_be_same_model(mine, seat_model(cfg["seats"].get(n)))
                 for n in seat_names)):
         return labels
     if caller == "unknown":
@@ -3437,6 +3452,12 @@ def secure_brief(brief_path, out_dir):
 
 
 CHECKPOINT = "ROUND-PROGRESS.json"
+
+
+def _evidence_row(ev):
+    """What ROUND.json keeps of one answer's findings file."""
+    return {"counts": ev["counts"], "flags": ev["flags"], "total": ev["total"],
+            "unrecognised": bool(ev.get("unrecognised")), "summary": F.summary_line(ev)}
 
 
 def _seat_stem(idx, seat_name):
@@ -4381,7 +4402,10 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
             continue
         if _r.get("resumed"):
             # A kept answer has no text in memory: analysing "" would overwrite its real
-            # findings file with a clean-looking "0 findings".
+            # findings file with a clean-looking "0 findings". Its record is read back from there.
+            _ev = _read_json(os.path.join(out_dir, _seat_stem(_i, _r["seat"]) + ".findings.json"), {})
+            if _ev.get("counts"):
+                _r["evidence"] = _evidence_row(_ev)
             continue
         try:
             _ev = F.analyze(_r.get("text") or "", repo, _named_for_binding, planted=[
@@ -4389,9 +4413,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         except Exception as e:  # noqa: BLE001 -- an analysis bug must not cost the round its answers
             _r["evidence"] = {"error": repr(e)}
             continue
-        _r["evidence"] = {"counts": _ev["counts"], "flags": _ev["flags"],
-                          "total": _ev["total"], "unrecognised": _ev["unrecognised"],
-                          "summary": F.summary_line(_ev)}
+        _r["evidence"] = _evidence_row(_ev)
         _stem = _seat_stem(_i, _r["seat"])
         _write_json(os.path.join(out_dir, _stem + ".findings.json"), _ev)
 

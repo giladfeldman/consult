@@ -2,7 +2,7 @@
 
 ## 1.2.1 - 2026-12-22
 
-Three fixes for people who work with a free model in OpenCode (found 2026-12-20 in a test under
+Fixes for people who work with a free model in OpenCode (found 2026-12-20 in a test under
 student conditions).
 
 - **Consent is the user's.** In a run with nobody to ask, an agent took the request itself as
@@ -20,14 +20,14 @@ student conditions).
   "0 finding(s)". An answer that cites file lines in a layout consult does not know now says
   `findings NOT COUNTED` instead of zero.
 
-And four smaller ones:
+And smaller ones:
 
 - **Fixes from a cross-model review of this version.** `run` and `probe` take `--caller` too; the
   free seat never switches to a model your config forbids; without `--repo` it is told the folder
   consult was started in; `--resume` asks a seat again when its model has changed; "0 findings" is
   reported only when the answer says so about the whole of itself (a remark that one claim has no
-  issues is not a zero); the lines a seat copies to prove it read the files are not counted as
-  findings, and removing them removes no finding; `ROUND.json` says when an answer's findings were
+  issues is not a zero); the lines a seat copies to prove it read the files are no longer
+  counted as findings; `ROUND.json` says when an answer's findings were
   not counted (`evidence.unrecognised`) and which model the caller named (`caller_model`); your
   model is recognised in other spellings (`MiMo V2.6 Flash`); the consent file is not written while
   another run holds it; the consent message names the substitutes that `--yes` would approve as well.

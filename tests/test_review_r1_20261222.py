@@ -45,7 +45,7 @@ def test_a_plain_zero_is_zero(text):
     ("Finding: a.py:3 is wrong.\nFinding: No guard at b.py:4.", 2),
     ("Finding: none of the callers at a.py:3 check it.", 1),
     ("Finding 1: a.py:3 is wrong.\n**Finding 2 (HIGH):** b.py:4 is wrong.", 2),
-    ("1. scripts/a.py:3 first\nFinding: scripts/b.py:4 second", 2),
+    ("1. scripts/a.py:3 first\n\nFinding: scripts/b.py:4 second", 2),
     ("1. a.py:3 is wrong\nFinding: a.py:3 divides by two", 1),
     ("1. The guard\nFinding: a.py:3 divides by two", 1),
     ("## Verification\n\n3. A source line.\n- a bullet\n\n## Findings\n\n1. a.py:3 is wrong", 1)])
