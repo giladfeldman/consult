@@ -1120,6 +1120,7 @@ MUTATIONS = {
     "BS20": [(' if declared else ""))', ' if False else ""))')],
     "BS21": [(' or re.match(r"[-*][ \\t]", ln))\n', ')\n')],
     "BS22": [(' or start and re.match(r"[-*#]|__", ln.lstrip()) and not grade and ANY_SEVERITY.search(ln)\n', '\n')],
+    "BS23": [('["" if DECLARED.match(ln) else ln for ln in without_verification(_lines(text), planted)]', 'without_verification(_lines(text), planted)')],
     "SD1": [('                    rec["cli_history"] = (', '                    rec["_dropped"] = (')],
     "SD2": [('                if not now or not isinstance(rec, dict) or', '                if not isinstance(rec, dict) or')],
     "SD3": [('            if old.get("cli") == seat.get("cli"):', '            if False:')],

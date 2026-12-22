@@ -21,7 +21,7 @@ student conditions).
   "No issues found." in an answer that cites no line of a file. Anything else says
   `findings NOT COUNTED`: read the answer.
 - **A finding that consult fails to count now shows.** Every model is asked to end its answer with
-  `findings: <how many it numbered>`. When that differs from what consult counted, the summary says
+  `findings: <how many it reports>`. When that differs from what consult counted, the summary says
   `COUNT MISMATCH` and tells you to read the answer. For an answer that gives no count, consult looks for
   lines that cite a file line, carry a severity or start an item but are in none of the counted findings;
   it reports how many and lists them in `findings.json` (`unplaced`). Neither changes a count or a label.

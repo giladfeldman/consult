@@ -127,7 +127,7 @@ opinion is welcome, but it says so, and it is shown as one.
   or undeclared) or CHECK-PROPOSED, shown below the evidence-backed positions, and it **never
   counts** toward any outcome.
 - **consult can miss a finding in an unusual layout, and tells you when the numbers do not agree.**
-  Each model is asked to end with `findings: <how many it numbered>`; if consult counted a different
+  Each model is asked to end with `findings: <how many it reports>`; if consult counted a different
   number, the summary says `COUNT MISMATCH`. If it recognised no finding at all, it says `findings NOT
   COUNTED`. For an answer that gives no count, it reports lines that look like part of a finding and
   were not counted (`unplaced` in `findings.json`). That last check is a net with holes: it came up on

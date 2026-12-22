@@ -167,8 +167,8 @@ EVIDENCE_CLAUSE = (
     "Add `Why:` your reasoning and `Wrong if:` what would show the finding is wrong. When you "
     "have no evidence, say so: `No evidence available: <why>`; the finding is then flagged "
     "OPINION (declared). A finding with neither is flagged OPINION (undeclared). Findings are "
-    "never dropped, only labelled. End the answer with one line, `findings: <how many you "
-    "numbered>`, so a finding the script fails to count shows; `findings: 0` is a fine answer.\n")
+    "never dropped, only labelled. End the answer with one line, `findings: <how many it "
+    "reports, numbered or not>`, so a finding the script fails to count shows; `findings: 0` is a fine answer.\n")
 
 
 def ensure_evidence_clause(brief_path):
@@ -381,7 +381,8 @@ def split_findings(text, planted=()):
     `Finding:` line among numbered items: see `_other_finding`. The numbered steps of a `Check:` and
     a bullet that only carries a label (`- Why:`, `- Check:` ...) continue the finding above them.
     Nothing inside a fence, in the Verification section or copied for it starts a finding."""
-    fl = _fenced(without_verification(_lines(text), planted))
+    # The count at the end is about the whole answer, not a part of its last finding.
+    fl = _fenced(["" if DECLARED.match(ln) else ln for ln in without_verification(_lines(text), planted)])
     steps = _numbered_steps(fl)
     named = any(not inf and i not in steps and (_is_numbered(ln) or ITEM_ONE.match(ln))
                 for i, (ln, inf) in enumerate(fl))
@@ -432,8 +433,8 @@ def _claims(ln):
 
 
 # `findings: 3` alone on a line, with an optional remark: the count the clause asks each seat for.
-DECLARED = re.compile(r"^" + _MARK + r"(?:total[ \t]+)?findings[*_`]*[ \t]*:[*_` \t]*(\d{1,3})[*_`]*[. \t]*"
-                      r"(?:\([^()\n]*\)[*_`. \t]*|[-\u2013\u2014]+[ \t][^\n]*)?$", re.I)
+DECLARED = re.compile(r"^" + _MARK + r"(?:total[ \t]+)?findings[*_`]*[ \t]*:[*_` \t]*(\d{1,3})[*_`]*"
+                      r"(?:[. \t]*|[ \t]*[(,;\u2013\u2014-][^\n]*)$", re.I)
 
 
 def declared_count(text):

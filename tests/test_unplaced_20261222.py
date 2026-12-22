@@ -140,7 +140,7 @@ def test_evidence_and_fields_of_a_finding_are_not_another_finding():
 
 
 # Ninth review (r10): the answer's own count settles it, whatever the layout.
-@pytest.mark.parametrize("tail,n", [("findings: 2", 2), ("**Findings:** 2 (1 HIGH, 1 LOW)", 2), ("Total findings: 2.", 2), ("findings: 0", 0),
+@pytest.mark.parametrize("tail,n", [("findings: 2", 2), ("**Findings:** 2 (1 HIGH, 1 LOW)", 2), ("Total findings: 2.", 2), ("findings: 2, both HIGH", 2), ("findings: 2; 1 HIGH, 1 LOW", 2), ("findings: 2 (1 HIGH (a.py), 1 LOW)", 2), ("findings: 0", 0),
                                     ("findings: 0 HIGH, 2 MED", None), ("> findings: 2", None), ("", None), (B + "\nx\n\nfindings: 2", 2)])
 def test_the_count_an_answer_gives(tail, n):
     assert F.declared_count(ONE + "\n\n" + tail) == n
@@ -160,7 +160,7 @@ def test_a_count_that_agrees_is_silent_and_one_that_was_not_counted_is_named():
 
 
 def test_every_seat_is_asked_for_its_count():
-    assert "findings: <how many you numbered>" in F.EVIDENCE_CLAUSE
+    assert "findings: <how many it reports, numbered or not>" in F.EVIDENCE_CLAUSE
 
 
 @pytest.mark.parametrize("rest", [
@@ -169,3 +169,9 @@ def test_every_seat_is_asked_for_its_count():
     "**Unchecked divisor (Medium)**\nb.py:4\nIt can be zero.", "- [Low] The error message has a typo."])
 def test_more_ordinary_layouts_are_seen(rest):
     assert F.analyze(ONE + "\n\n" + rest)["unplaced"]
+
+
+def test_the_count_line_is_no_part_of_the_last_finding():
+    text = "1. a.py:3 loses the lock when two workers start at once on one queue."
+    with_count = F.analyze(text + "\n\nfindings: 1")
+    assert with_count["flags"] == F.analyze(text)["flags"] and with_count["flags"]["no_reasoning"] == 1
