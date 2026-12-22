@@ -315,7 +315,7 @@ def test_the_free_seat_records_which_vendor_served_it():
     # What is NOT knowable is the vendor that ANSWERED, if the router substitutes silently --
     # which is stated in seats.json rather than papered over.
     seat = dict(CFG["seats"]["free"])
-    assert C.served_provider_for(seat) == "deepseek", C.served_provider_for(seat)
+    assert C.served_provider_for(seat) == "xiaomi", C.served_provider_for(seat)
     seat["argv"] = ["opencode", "run", "--format", "json", "--model",
                     "openrouter/qwen3-coder:free"]
     assert C.served_provider_for(seat) == "qwen", C.served_provider_for(seat)

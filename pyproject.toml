@@ -1,6 +1,6 @@
 [project]
 name = "consult"
-version = "1.2.0"
+version = "1.2.1"
 description = "Agent skill: get a second opinion from another AI model through its own command-line tool, and count only answers that prove the model read the material."
 readme = "README.md"
 requires-python = ">=3.9"

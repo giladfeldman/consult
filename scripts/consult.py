@@ -46,7 +46,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import consult_config as CFGMOD  # noqa: E402
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 SEATS_PATH = CFGMOD.SHIPPED
 STATE_DIR = CFGMOD.state_dir()
 HEALTH_PATH = os.path.join(STATE_DIR, "seat-health.json")
@@ -751,12 +751,12 @@ def served_provider_for(seat):
     if not model:
         return None
     tail = model.split("/")[-1].lower()
-    for vendor in ("deepseek", "qwen", "kimi", "glm", "mistral", "llama", "nemotron",
+    for vendor in ("deepseek", "mimo", "qwen", "kimi", "glm", "mistral", "llama", "nemotron",
                    "gemini", "gpt", "grok", "claude"):
         if tail.startswith(vendor) or vendor in tail:
             return {"gpt": "openai", "grok": "xai", "gemini": "google",
                     "claude": "anthropic", "nemotron": "nvidia",
-                    "llama": "meta", "kimi": "moonshot", "glm": "zhipu"}.get(vendor, vendor)
+                    "llama": "meta", "mimo": "xiaomi", "kimi": "moonshot", "glm": "zhipu"}.get(vendor, vendor)
     return None
 
 
@@ -1152,6 +1152,18 @@ def plant_nonce(brief_path, nonce, workdir, challenge=None):
                 "\nEnd your output with that token on its own line. It is how the caller\n"
                 "confirms you read this file; a review without it is discarded unread.\n")
     return os.path.abspath(out)
+
+
+def name_project_folder(planted, repo):
+    """Tell a seat that runs in an empty folder where the project is, at the top of ITS copy of
+    the brief. In the brief, not the prompt: a project path may hold characters a .cmd wrapper
+    re-parses."""
+    with io.open(planted, encoding="utf-8") as fh:
+        body = fh.read()
+    with io.open(planted, "w", encoding="utf-8", newline="") as fh:
+        fh.write("The project folder is `%s`. You start in an empty folder: every relative file "
+                 "path in this brief is inside the project folder, so open it by its full "
+                 "path.\n\n---\n\n" % os.path.realpath(repo) + body)
 
 
 # ------------------------------------------------------------------------------ dispatch
@@ -2107,6 +2119,8 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
     nonce = seat_nonce(round_key, name if attempt == 1 else "attempt:%d:%s" % (attempt, name))
     work = brief_dir or _mkdtemp("consult-brief-%s-" % name)
     planted = plant_nonce(brief_path, nonce, work, challenge=challenge)
+    if repo and seat.get("cwd") == "scratch":
+        name_project_folder(planted, repo)
     prompt = pointer_prompt(planted)
     with io.open(planted, encoding="utf-8", errors="replace") as fh:
         brief_text = fh.read()
@@ -2444,11 +2458,55 @@ def roster_for_tier(cfg, tier, session_model=None, installed=None):
     return out
 
 
+def seat_model(seat):
+    """The model id a seat asks for on its command line (or its `model` field), or ""."""
+    argv = (seat or {}).get("argv") or []
+    for i, tok in enumerate(argv[:-1]):
+        if tok in ("--model", "-m"):
+            return str(argv[i + 1])
+    return str((seat or {}).get("model") or "")
+
+
+def model_id_key(value):
+    """A model id without its gateway and free-tier marks, so `opencode/deepseek-v4.1-flash-free`,
+    `openrouter/deepseek/deepseek-v4.1-flash:free` and the bare name compare as one model."""
+    return re.sub(r"[-:]free$", "", (value or "").strip().lower().split("/")[-1])
+
+
+def avoid_caller_model(cfg, caller_model):
+    """A seat that lists `free_models` never runs the caller's own model: it takes the first
+    listed one that is not it. A student on a free model got that same model back as a "second
+    opinion" (2026-12-20). Runs BEFORE consent is checked, and consent is bound to the model on
+    the command line, so a changed choice asks again."""
+    mine = model_id_key(caller_model)
+    if not mine:
+        return
+    for seat in (cfg.get("seats") or {}).values():
+        models = seat.get("free_models") if isinstance(seat, dict) else None
+        current = seat_model(seat) if models else ""
+        if not models or model_id_key(current) != mine:
+            continue
+        other = next((m for m in models if model_id_key(m) != mine), None)
+        if other:
+            for key in ("argv", "probe_argv"):
+                seat[key] = [other if tok == current else tok for tok in (seat.get(key) or [])]
+
+
 def same_model_label(cfg, caller, seat_names):
     """Honesty labels for a roster relative to the caller. SAME-MODEL: a seat is the caller's
     own model. SAME-FAMILY: only the caller's provider is on the roster. CALLER-UNKNOWN: we
     could not tell, so either may be true."""
     labels = []
+    mine = model_id_key((cfg.get("_caller") or {}).get("model"))
+    if not re.search(r"\d", mine):
+        mine = ""           # "unknown" or "my model" names no model; a real id carries a version
+    same = [n for n in seat_names if mine and n != caller
+            and model_id_key(seat_model(cfg["seats"].get(n))) == mine]
+    if same:
+        labels.append("SAME-MODEL (%s runs the caller's own model, %s)" % (", ".join(same), mine))
+    if caller == "unknown" and mine and seat_names and all(
+            seat_model(cfg["seats"].get(n)) for n in seat_names):
+        return labels       # a model id was given and every seat's own id was compared with it
     if caller == "unknown":
         labels.append("CALLER-UNKNOWN (pass --caller; a seat may be the same model as you)")
         return labels
@@ -3122,8 +3180,9 @@ def disclosure(cfg, names, out_dir, extra_dirs=()):
     lines = ["consult sends the brief, and the content of any file a seat opens, to:"]
     for n in names:
         seat = cfg["seats"].get(n) or {}
-        lines.append("  - %s: %s, through the `%s` command on this computer (your own login "
-                     "with that provider)" % (n, seat.get("display", n), seat.get("cli")))
+        model = " (%s)" % seat_model(seat) if seat.get("provider") == "varies" else ""
+        lines.append("  - %s: %s%s, through the `%s` command on this computer (your own login "
+                     "with that provider)" % (n, seat.get("display", n), model, seat.get("cli")))
     lines += ["Each seat can read the folder given as --repo%s." % (
                   "" if all((cfg["seats"].get(n) or {}).get("reads") == "add_dirs" for n in names)
                   else ", and some seats can read other folders on this computer too"),
@@ -4278,8 +4337,13 @@ def _print_consent_needed(cfg, names, out_dir, extra_dirs=()):
     print("consult: NOT STARTED -- CONSENT NEEDED. No brief was sent, and nothing at all was "
           "sent to the seats named below.")
     print(disclosure(cfg, names, out_dir, extra_dirs))
-    print("consult: to agree, re-run with %s (or --yes for every seat on this roster)."
-          % " ".join("--allow-seat %s" % n for n in names))
+    # Said here, not only in SKILL.md: this text is what an agent reads at the moment it decides.
+    # One read "to agree, re-run with ..." and agreed itself (a run with nobody to ask, 2026-12-20).
+    print("consult: STOP AND ASK THE USER. Only the user can agree; a request for a second "
+          "opinion is not consent. If you cannot ask in this run, end it here and show the user "
+          "the text above.")
+    print("consult: only after the user says yes, re-run with %s (or --yes for every seat on "
+          "this roster)." % " ".join("--allow-seat %s" % n for n in names))
 
 
 # --------------------------------------------------------------------------------- debate
@@ -4615,7 +4679,11 @@ def main(argv=None):
         return 2
     seats = [s.strip() for s in a.seats.split(",")] if getattr(a, "seats", None) else None
     caller, caller_how = detect_caller(getattr(a, "caller", None))
-    cfg["_caller"] = {"key": caller, "how": caller_how}
+    # The id as the caller gave it: a free model has no `caller_map` key, only its own id.
+    caller_model = (getattr(a, "caller", None) or os.environ.get("CONSULT_CALLER")
+                    or os.environ.get("CONSULT_SESSION_MODEL") or "")
+    cfg["_caller"] = {"key": caller, "how": caller_how, "model": caller_model}
+    avoid_caller_model(cfg, caller_model)
     cfg["_effort_spec"] = getattr(a, "effort", None)
     if getattr(a, "tier", None) is not None:
         if seats:

@@ -453,7 +453,12 @@
         "--agent",
         "plan",
         "--model",
-        "opencode/deepseek-v4.1-flash-free"
+        "opencode/mimo-v2.6-flash-free"
+      ],
+      "free_models": [
+        "opencode/mimo-v2.6-flash-free",
+        "opencode/deepseek-v4.1-flash-free",
+        "opencode/nemotron-3.5-lightning-free"
       ],
       "set_env": {
         "OPENCODE_CONFIG_CONTENT": "{\"permission\":{\"external_directory\":\"allow\"}}"
@@ -465,7 +470,7 @@
         "OPENCODE_CONFIG",
         "OPENCODE_CONFIG_DIR"
       ],
-      "cwd": "repo",
+      "cwd": "scratch",
       "read_only": true,
       "reads": "anywhere",
       "timeout_s": 900,
@@ -477,10 +482,10 @@
         "--agent",
         "plan",
         "--model",
-        "opencode/deepseek-v4.1-flash-free"
+        "opencode/mimo-v2.6-flash-free"
       ],
       "measured_on": "2026-12-10",
-      "note": "Named-only: never in a default roster, tier or fallback list. OpenCode's free models change often and are rate-limited per network. --agent plan is OpenCode's read-only agent; external_directory=allow lets it read the brief, which consult writes outside --repo. OpenCode takes its folder from $PWD, so consult sets it. The provider is 'varies' and the seat earns no independence slot unless the answering model is observed in its output."
+      "note": "Named-only: never in a default roster, tier or fallback list. OpenCode's free models change often and are rate-limited per network. --agent plan is OpenCode's read-only agent; external_directory=allow lets it read the brief, which consult writes outside --repo. OpenCode takes its folder from $PWD, so consult sets it: an empty temporary folder, never the project, because an opencode.json or .opencode there could send the brief elsewhere; the seat's brief names the project folder and it reads the files by path (measured 2026-12-22, opencode 2.6.6: a project file with a dead baseURL broke the run inside the project and changed nothing from an empty folder). free_models: when the caller is the model on the command line, the first other one listed is used (all three found a planted error that day). The provider is 'varies' and the seat earns no independence slot unless the answering model is observed in its output."
     }
   }
 }

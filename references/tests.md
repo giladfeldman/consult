@@ -123,6 +123,9 @@ suite on disk is listed here (a test checks that the list is complete):
 - `test_resume_merge_20260928.py` - resume keeps answers already given
 - `test_auth_gate_20261001.py` - a requested seat that is not signed in stops the round
 - `test_declared_coverage_20261001.py` - a seat that says it did not review is not counted
+- `test_student_conditions_20261222.py` - a free model as the caller, a project with its own OpenCode
+  settings, and a run where nobody can be asked for consent.
+- `test_findings_layouts_20261222.py` - each numbering layout is counted; an unknown one is never "0 findings".
 - `test_free_seat_20261006.py` - the OpenCode seat
 - `test_brief_declined_20261008.py` - a brief declined as a suspected prompt injection
 - `test_effort_20261102.py` - reasoning-effort flags

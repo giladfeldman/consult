@@ -100,7 +100,10 @@ codex exec --sandbox read-only --skip-git-repo-check -m <model> -   < brief
 
 The `free` seat runs `opencode run --agent plan` with a free model. It is **named-only**: never in a
 default roster, tier or fallback list. Free models change often and are rate-limited per network.
-OpenCode reads anywhere, and takes its folder from `$PWD`, which consult sets. Its provider is
+OpenCode reads anywhere, and takes its folder from `$PWD`, which consult sets to an empty temporary
+folder: a project's own `opencode.json` or `.opencode` could send the brief elsewhere, so the seat
+never starts inside the project; its copy of the brief names the project folder. When `--caller` is
+the seat's own model, it uses the next one in `free_models` (`seats.json`) and asks for consent for it. Its provider is
 "varies", so it earns no independence slot. Measured 2026-10-05; re-probe before relying on it. consult cannot set its effort, so it takes
 only `default` (for example `--effort high,free=default`).
 

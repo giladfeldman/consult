@@ -258,7 +258,7 @@ def test_the_served_vendor_is_recorded_for_a_gateway_seat():
     i = src.index("def run_seat("); j = src.index("\ndef ", i + 10)
     body = src[i:j]
     assert 'res["served_provider"] = served_provider_for(seat)' in body
-    assert C.served_provider_for(CFG["seats"]["free"]) == "deepseek"
+    assert C.served_provider_for(CFG["seats"]["free"]) == "xiaomi"
 
 
 def test_the_manifest_carries_the_resilience_fields():

@@ -25,6 +25,16 @@ provider under the user's own login with that tool. The first time a seat would 
 consult stops and prints exactly that (exit 5). **Show the user the printed text and ask; only
 re-run with `--allow-seat <name>` (or `--yes`) after the user agrees.** Consent is remembered per seat.
 
+## Rules that always hold
+
+- **Consent comes from the user, in words, for the seat named.** A request for a second opinion is not consent:
+  the user has not yet seen what would be sent and to whom.
+- **If you cannot ask** (no question tool, a one-shot run such as `opencode run` or `claude -p`, or
+  the question was cancelled), stop there: show the printed text, say what the user can reply, and
+  never pass `--allow-seat` or `--yes` yourself.
+- **If a seat is refused or stopped, report why**; never copy the files somewhere else to get past it,
+  and never present your own review as the second opinion.
+
 ## Tiers (the calling agent counts as one model)
 
 | tier | seats | when |
@@ -33,7 +43,8 @@ re-run with `--allow-seat <name>` (or `--yes`) after the user agrees.** Consent 
 | **3** | two other models | the user asks for it, or a published number rides on the answer (offer it; do not run it unasked) |
 
 Tell consult which model you are: `--caller opus` (or `sonnet`, `fable`, `haiku`, `sol`, `luna`, or a
-model id). Without it consult detects only the family (Claude Code or Codex) and labels the round
+model id). In OpenCode give your full model id, for example `--caller opencode/deepseek-v4.1-flash-free`:
+the `free` seat then uses a different free model. Without it consult detects only the family (Claude Code or Codex) and labels the round
 `CALLER-UNKNOWN`; a round where a seat is your own model is labelled `SAME-MODEL`, and one where every
 seat is your own provider `SAME-FAMILY`. Report those labels to the user as given. Two seats from one
 provider are "a second model", never "independent vendors".
@@ -96,7 +107,7 @@ to the user as one question with its options and the report's evidence, and reco
 | 2 | incomplete: fewer providers answered than asked | report what came back and what did not |
 | 3 | not started: a precondition (missing or empty brief, no effort level stated, a file the brief names that a seat cannot read) | fix the cause it names; for effort, ask the user which level |
 | 4 | not started: a requested seat is not signed in | tell the user the one login command; `--substitute-auth` uses the fallback instead |
-| 5 | not started: consent needed for a seat | show the printed disclosure, ask, re-run with `--allow-seat` |
+| 5 | not started: consent needed for a seat | show the printed disclosure and ask; re-run with `--allow-seat` only after a yes; if you cannot ask, stop |
 | 6 | complete, but a file the brief names got no planted line, so its reading is unproven (every answer is kept) | report it with the file names; findings about those files rest on no proof of reading |
 
 ## Rules

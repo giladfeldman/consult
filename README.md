@@ -294,8 +294,9 @@ files in seconds, which is the point.
 - A project's own tool settings can send a brief somewhere else (an `opencode.json` with its own
   provider address, a `.opencode` folder whose agent picks another model, or a trusted project's
   `.codex/config.toml`). Your consent does not cover those files, so a seat whose tool would read
-  one is not sent, and its row names the file. consult looks where each tool looks: for OpenCode
-  every folder from the reviewed one up to the drive root, your home folder included; for Codex
+  one is not sent, and its row names the file. The `free` seat (OpenCode) therefore starts in an
+  empty temporary folder and opens the project's files by path; only a settings file above that
+  folder (your home folder, the drive root) still stops it. For Codex consult looks in
   only the trusted folders between the project root (the folder holding `.git`) and the reviewed
   one. The connection test is held to the same rule.
 - Answers are kept in consult's state folder while the round runs and moved into the round folder
@@ -373,6 +374,6 @@ This software is licensed under the [GNU Affero General Public License v3.0](LIC
 
 **How to cite.** If you use this software in research, please cite it. GitHub's *Cite this repository* button (from [CITATION.cff](CITATION.cff)) gives APA and BibTeX. In APA style:
 
-> Feldman, G. (2026). *consult: cross-model second opinions with proof of reading for AI coding agents* (Version 1.2.0) [Computer software]. https://github.com/giladfeldman/consult
+> Feldman, G. (2026). *consult: cross-model second opinions with proof of reading for AI coding agents* (Version 1.2.1) [Computer software]. https://github.com/giladfeldman/consult
 
 <!-- license-citation:end -->

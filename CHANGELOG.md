@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.2.1 - 2026-12-22
+
+Three fixes for people who work with a free model in OpenCode (found 2026-12-20 in a test under
+student conditions).
+
+- **Consent is the user's.** In a run with nobody to ask, an agent took the request itself as
+  consent. The stop message (exit 5) and SKILL.md now say to ask, and to end the run when asking
+  is not possible; the message names the free model that would receive the brief.
+- **The `free` seat works in a project that has its own `opencode.json` or `.opencode`.** It was
+  refused there, because such a file can send the brief elsewhere. It now starts in an empty
+  temporary folder, where OpenCode does not read the project's settings, and opens the files by path.
+- **The `free` seat is never your own model.** With `--caller <your model id>` it takes another
+  model from `free_models` in `seats.json`, and asks for consent for that one. The default is now
+  `mimo-v2.6-flash-free` (was `deepseek-v4.1-flash-free`, the model many free users work with). A seat that still
+  is the caller's model is labelled `SAME-MODEL`.
+- **Findings written in bold are counted.** `**1. ...**`, `**1.** ...`, `Finding 1:` and a single
+  `Finding:` were not recognised, so an answer with two correct findings was summed up as
+  "0 finding(s)". An answer that cites file lines in a layout consult does not know now says
+  `findings NOT COUNTED` instead of zero.
+
 ## 1.2.0 - 2026-12-20
 
 - **Cross-model review of 1.2 (Sonnet, 2026-12-20), fixed before release.** Exit 6 is judged on

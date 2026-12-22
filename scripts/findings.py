@@ -27,7 +27,14 @@ import re
 
 import debate as D
 
-ITEM_NUM = re.compile(r"^\s{0,3}(?:#{1,6}\s+)?(\d{1,3})[.)]\s+(.*)$")
+# `1.`, `1)`, `### 1.`, and the same inside bold or after the word: `**1. ...**`, `**1.** ...`,
+# `Finding 1: ...` (a free model wrote its two findings in bold and they counted as 0, 2026-12-22).
+ITEM_NUM = re.compile(r"^\s{0,3}(?:#{1,6}\s+)?[*_]{0,3}(?:(\d{1,3})[.)]|"
+                      r"(?:finding|issue)\s+#?(\d{1,3})[*_]{0,3}\s*(?:[.):]|[-\u2013\u2014]))"
+                      r"[*_]{0,3}\s+(.*)$", re.I)
+ITEM_ONE = re.compile(r"^\s{0,3}(?:#{1,6}\s+)?[*_]{0,3}(?:finding|issue)[*_]{0,3}\s*:[*_]{0,3}"
+                      r"\s+(?![*_`]*(?:none|no|0)\b)\S", re.I)
+SAYS_NONE = re.compile(r"\bfindings?[*_`]*\s*:[*_`]*\s*(?:0|none)\b|\bno findings\b", re.I)
 ITEM_BUL = re.compile(r"^[-*]\s+(.*)$")
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s")
 FILE_LINE = re.compile(r"([A-Za-z0-9_.][A-Za-z0-9_./\\-]*\.[A-Za-z0-9]{1,8}):(\d{1,6})"
@@ -136,15 +143,18 @@ def _fenced(lines):
 
 
 def split_findings(text):
-    """Numbered items (`1.`, `1)`, `### 1.`) outside fences are findings; with none, top-level
-    bullets are. A bullet that only carries a label (`- Why:`, `- Check:` ...) continues the
+    """Numbered items (`1.`, `1)`, `### 1.`, bold or not, `Finding 1:`) outside fences are
+    findings; with none, `Finding:` lines are; with none of those, top-level bullets are. A bullet that only carries a label (`- Why:`, `- Check:` ...) continues the
     finding above it. Nothing inside a fence starts or ends a finding."""
     fl = _fenced((text or "").splitlines())
     numbered = any(ITEM_NUM.match(ln) for ln, inf in fl if not inf)
+    worded = not numbered and any(ITEM_ONE.match(ln) for ln, inf in fl if not inf)
 
     def starts_item(ln):
         if numbered:
             return bool(ITEM_NUM.match(ln))
+        if worded:
+            return bool(ITEM_ONE.match(ln))
         return bool(ITEM_BUL.match(ln)) and not LABEL_BULLET.match(ln)
     out, cur = [], None
     for ln, inf in fl:
@@ -502,11 +512,19 @@ def analyze(text, repo=None, named=()):
                for k in ("struck_quote", "search_found_hits", "search_struck",
                          "quote_far_from_cited_line", "no_reasoning", "no_falsifier",
                          "format_gap")}
+    # ZERO RECOGNISED IS NOT ZERO FOUND: an answer that cites file lines in a layout the splitter
+    # does not know must never be summed up as "0 findings".
+    unrecognised = bool(not out and FILE_LINE.search(text or "")
+                        and not SAYS_NONE.search(text or ""))
     return {"policy": dict(EVIDENCE_POLICY), "findings": out, "counts": counts,
-            "flags": flagged, "total": len(out)}
+            "flags": flagged, "total": len(out), "unrecognised": unrecognised}
 
 
 def summary_line(res):
+    if res.get("unrecognised"):
+        return ("findings NOT COUNTED: the answer cites file lines but none is in a layout consult "
+                "recognises (numbered items), so nothing was labelled; this is not \"0 findings\": "
+                "read the answer")
     c = res["counts"]
     line = ("%d finding(s): %d QUOTE-VERIFIED, %d SEARCH-VERIFIED (absence confirmed by search), "
             "%d CHECK-PROPOSED (not run), %d OPINION (declared), %d OPINION (undeclared: format "

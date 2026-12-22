@@ -1,4 +1,5 @@
-"""The free seat runs opencode's read-only `plan` agent, in the repo, able to read the brief.
+"""The free seat runs opencode's read-only `plan` agent, able to read the brief and the project
+(since 1.2.1 from an empty folder: see test_student_conditions_20261222.py).
 
 THE MEASUREMENT (2026-10-05; wired 2026-10-06). opencode 1.18.11 with
 `--agent plan --model opencode/nemotron-3-ultra-free` read two planted files headless -- one
@@ -74,9 +75,11 @@ def test_free_seat_runs_the_read_only_plan_agent_on_a_free_model():
         assert model.endswith("-free") or model.endswith(":free"), (key, model)
         # 2026-12-10: nemotron-3-ultra-free answered provider.no-route; deepseek-v4.1-flash-free
         # answered and read the planted files in a real round the same day.
-        assert model == "opencode/deepseek-v4.1-flash-free", (key, model)
+        # 2026-12-22: mimo-v2.6-flash-free, so a caller on deepseek (a common free default) that
+        # does not say its model still gets another one; it passed two real rounds that day.
+        assert model == "opencode/mimo-v2.6-flash-free", (key, model)
     assert C.forbidden_seat_reason(CFG, "free") == ""
-    assert C.served_provider_for(FREE) == "deepseek"
+    assert C.served_provider_for(FREE) == "xiaomi"
 
 
 def test_free_seat_env_allows_reading_outside_its_folder():
@@ -99,13 +102,14 @@ def test_env_for_cwd_sets_pwd_only_for_seats_that_read_it():
         "the control: a seat without pwd_from_cwd keeps the caller's PWD"
 
 
-def test_a_free_run_points_pwd_and_cwd_at_the_repo_with_the_config_set():
+def test_a_free_run_starts_in_an_empty_folder_never_the_project():
     repo = tempfile.mkdtemp(prefix="free-seat-repo-")
     cap = _with_fake_subprocess(lambda: C.dispatch(CFG, "free", "read the brief", repo=repo))
     assert len(cap.calls) == 1, cap.calls
     call = cap.calls[0]
-    assert call["cwd"] == repo, call["cwd"]
-    assert call["env"]["PWD"] == os.path.abspath(repo), call["env"].get("PWD")
+    # 1.2.1: the project's own opencode.json could reroute the brief, so the seat never starts there
+    assert os.path.realpath(call["cwd"]) != os.path.realpath(repo), call["cwd"]
+    assert call["env"]["PWD"] == os.path.abspath(call["cwd"]), call["env"].get("PWD")
     assert "OPENCODE_CONFIG_CONTENT" in call["env"]
     assert call["argv"][-1] == "read the brief", "the prompt must stay the LAST argument"
     assert "--agent" in call["argv"] and "plan" in call["argv"], call["argv"]
