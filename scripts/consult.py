@@ -3454,6 +3454,14 @@ def secure_brief(brief_path, out_dir):
 CHECKPOINT = "ROUND-PROGRESS.json"
 
 
+def _read_text(path):
+    try:
+        with io.open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
 def _evidence_row(ev):
     """What ROUND.json keeps of one answer's findings file."""
     return {"counts": ev["counts"], "flags": ev["flags"], "total": ev["total"],
@@ -4400,22 +4408,23 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     for _i, _r in enumerate(results, start=1):
         if not _r or _r.get("verdict") != V.OK:
             continue
+        _md = os.path.join(out_dir, _seat_stem(_i, _r["seat"]) + ".md")
+        _text = _r.get("text") or ""
         if _r.get("resumed"):
-            # A kept answer has no text in memory: analysing "" would overwrite its real
-            # findings file with a clean-looking "0 findings". Its record is read back from there.
-            _ev = _read_json(os.path.join(out_dir, _seat_stem(_i, _r["seat"]) + ".findings.json"), {})
-            if _ev.get("counts"):
-                _r["evidence"] = _evidence_row(_ev)
-            continue
+            # A kept answer has no text in memory, and its findings file may be missing (the round
+            # was interrupted), old or under another number: the answer on disk is read again.
+            _md = os.path.join(out_dir, os.path.basename(_r.get("file") or _md))
+            _text = re.sub(r"\A<!-- seat=[^\n]*-->\n", "", _read_text(_md))
+            if not _text.strip():
+                continue        # never a clean-looking "0 findings" for an answer that is not there
         try:
-            _ev = F.analyze(_r.get("text") or "", repo, _named_for_binding, planted=[
+            _ev = F.analyze(_text, repo, _named_for_binding, planted=[
                 c["text"] for c in _graded.get(_r["seat"], challenges.get(_r["seat"])) or []])
         except Exception as e:  # noqa: BLE001 -- an analysis bug must not cost the round its answers
             _r["evidence"] = {"error": repr(e)}
             continue
         _r["evidence"] = _evidence_row(_ev)
-        _stem = _seat_stem(_i, _r["seat"])
-        _write_json(os.path.join(out_dir, _stem + ".findings.json"), _ev)
+        _write_json(_md[:-len(".md")] + ".findings.json", _ev)
 
     label = roster_label(meta)
     if probe_refusals:
