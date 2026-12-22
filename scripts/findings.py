@@ -167,7 +167,8 @@ EVIDENCE_CLAUSE = (
     "Add `Why:` your reasoning and `Wrong if:` what would show the finding is wrong. When you "
     "have no evidence, say so: `No evidence available: <why>`; the finding is then flagged "
     "OPINION (declared). A finding with neither is flagged OPINION (undeclared). Findings are "
-    "never dropped, only labelled. End the answer with one line, `findings: <how many it "
+    "never dropped, only labelled. Number nothing else: checks that passed, notes and pushback "
+    "are bullets. End the answer with one line, `findings: <how many it "
     "reports, numbered or not>`, so a finding the script fails to count shows; `findings: 0` is a fine answer.\n")
 
 
@@ -420,10 +421,11 @@ ANY_PLACE = re.compile(r"(?<![\w:/])[A-Za-z_][\w./\\-]{0,200}(?::|:L|#L)\d{1,6}\
 ANY_SEVERITY = re.compile(r"[(\[|][*_` \t]*(?:critical|high|medium|med|low|major|minor|blocker)[*_` \t]*[)\]|:]|"
                           r"\b(?:critical|high|medium|low)[- ]severity\b|^[-*_#> \t]*(?:major|minor|blocker)[*_]*:", re.I)
 GRADED = re.compile(r"^[-*_#>|\[( \t]*(?:(?:CRITICAL|HIGH|MEDIUM|MED|LOW)\b|(?:Critical|High|Medium|Med|Low)[*_ \t]*[\])|:])")
-# A heading over findings: `## Findings (worst first)`, `**Findings**`, `## Other issues`; not `## Not a finding here`.
-OVER_FINDINGS = re.compile(r"^\W*(?:\d{1,2}[.)] )?(?:(?:review[ \t]+)?(?:findings?|issues?|blockers?)\b(?! i\b)|"
-                           r"[^\n]{0,60}\b(?:findings|issues|blockers)[^A-Za-z\n]*$)", re.I)
-ONLY_SEVERITY = re.compile(r"^[\W_]*(?:critical|high|medium|med|low|major|minor|blockers?)(?:[- ]severity)?[\W_]*$", re.I)
+# A heading or bold label over the findings: `## Findings: 2`, `**Main issues**`; not `## Non-issues`.
+OVER_FINDINGS = re.compile(r"^\s{0,3}(?:#{1,6}[ \t]+[*_]*|[*_]{2,3})(?:\d{1,2}[.)][ \t]+)?"
+                           r"(?:(?:review|main|release|open|key)[ \t]+)?(?:findings|issues|blockers)\b", re.I)
+ONLY_SEVERITY = re.compile(r"^[\W_]*(?:critical|high|medium|med|low|major|minor)(?:[- ](?:severity|priority))?[\W_]*$", re.I)
+BOLD_LABEL = re.compile(r"^\s{0,3}[*_]{2,3}[^*_\n]{1,80}[*_]{2,3}:?\s*$")
 MAX_CLAIM_LINE = 5000
 MAX_SEEN = 300
 
@@ -541,32 +543,30 @@ def unplaced(text, blocks, planted=()):
 
 
 def outside_findings(text, blocks, planted=()):
-    """How many counted items stand outside the part that holds the findings, when that part also has a
+    """How many counted items stand outside the section headed as the findings, when that section has a
     line that was not counted; else 0. Equal counts can hide a loss: two numbered "checks passed" stand
     in for two bulleted findings. It asks where the items stand, so no wording of a severity matters.
-    The part is every section under a heading over findings, or, with none, what stands before the first
-    heading."""
+    Without such a heading, or for a line under a counted finding, it says nothing."""
     lines = _lines(text)
     fl, proof = _fenced(lines), _proof_lines(lines, planted)
-    start, stop = _proof_section(lines)
-    heads = {i: len(m.group(1)) if m.group(1) else 7 for i, (ln, inf) in enumerate(fl)
-             for m in [re.match(r"\s{0,3}(?:(#{1,6})\s|[*_]{2,3}[^*_\n]{1,80}[*_]{2,3}:?\s*$)", ln)]
-             if m and not inf and not _is_numbered(ln) and not DECLARED.match(ln) and not ONLY_SEVERITY.match(ln)}
-    named = [i for i in heads if OVER_FINDINGS.match(lines[i])]
-    if not named and any(_is_numbered(ln) and HEADING.match(ln) for ln, inf in fl if not inf):
-        return 0                    # every finding is a heading of its own
-    part, level, bold = [], None if named else 0, 0
-    for i, ln in enumerate(lines):
-        if i in heads and (level is None or heads[i] <= level or heads[i] == bold or not named):
-            # `**Findings**` may hold `### High`, and ends at the next bold line of its own or a `##`.
-            level, bold = (min(heads[i], 2) if heads[i] == 7 else heads[i], heads[i] // 7 * 7) if i in named else (None, 0)
-            if not named:
-                break
-        elif level is not None and i not in proof and not (start is not None and start <= i < stop):
-            part.append(ln)
-    left = {}
-    for ln in part:
-        left[ln] = left.get(ln, 0) + 1
+    left, level = {}, None
+    for i, (ln, inf) in enumerate(fl):
+        head = HEADING.match(ln) if not inf else None
+        if not inf and OVER_FINDINGS.match(ln) and (head or BOLD_LABEL.match(ln)):
+            level = len(head.group(0).split()[0]) if head else 7
+            continue
+        if level is None:
+            continue
+        if head and not _is_numbered(ln) and not ONLY_SEVERITY.match(ln):
+            if len(head.group(0).split()[0]) <= (2 if level == 7 else level):
+                level = None
+        elif level == 7 and not inf and BOLD_LABEL.match(ln) and not ONLY_SEVERITY.match(ln):
+            # A bold line may be the title of a finding; over a numbered item it is the next section.
+            after = next((x for x, _ in fl[i + 1:] if x.strip()), "")
+            if _is_numbered(after):
+                level = None
+        if level is not None and i not in proof:
+            left[ln] = left.get(ln, 0) + 1
     away = 0
     for b in blocks:
         own = b.split("\n")
@@ -580,8 +580,7 @@ def outside_findings(text, blocks, planted=()):
         # A heading or a bold label over counted items is no finding; over none of them it may be one.
         if not re.search(r"[^\W\d]", ln) or DECLARED.match(ln) or away < len(blocks) and (HEADING.match(ln) or LABEL_ONLY.match(ln)):
             return False
-        marked = bool(re.match(r"\s*(?:[-*+|#]|__)", ln))
-        return marked + bool(named) + _claims(ln) > 1
+        return bool(re.match(r"\s*(?:[-*+|#]|__)", ln)) or _claims(ln)
     return away if away and any(n > 0 and lost(ln) for ln, n in left.items()) else 0
 
 

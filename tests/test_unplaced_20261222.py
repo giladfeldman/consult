@@ -217,10 +217,6 @@ def test_a_lost_finding_shows_in_every_spelling_of_its_severity(lead, place):
         assert "read the answer" in F.summary_line(F.analyze(head + lead + place + "loses the lock." + CHECKS))
 
 
-def test_lost_bullets_before_any_heading_show():
-    assert "1 of the counted item(s) stand outside" in F.summary_line(F.analyze("- High - a.py:3 loses the lock." + CHECKS))
-
-
 @pytest.mark.parametrize("text", [
     "**Blocker:** none.\n\nfindings: 0",
     "### 1. The lock is lost\n- File: a.py:3\n- Severity: High\n- Check: pytest\n\nfindings: 1",
@@ -234,6 +230,12 @@ def test_lost_bullets_before_any_heading_show():
     "## Findings\n\n### Question 1\n\n1. a.py:3 is wrong.\n\n**High**\n\n2. b.py:4 is slow.\n\n## Pushback\n\n"
     "3. The brief is wrong.\n\nfindings: 3",
     "## Findings\n\n---\n\n1. a.py:3 is wrong.\n\n## Pushback\n\n2. The brief is wrong.\n\nfindings: 2",
+    "1. a.py:3 loses the lock.\nCheck: pytest\n\n## Non-issues\n\n- b.py:4 is guarded.\n\nfindings: 1",
+    "1. a.py:3 loses the lock.\n\n## Summary of findings\n\n- Blocking: 1\n- Non-blocking: 0\n\nfindings: 1",
+    "### 1. The lock is lost\n\n**Issue**\na.py:3 releases it early.\n\n**Evidence**\n> lock.release()\n\nfindings: 1",
+    "### Finding: a.py:3 loses the lock\nCheck: pytest\n\n### Finding: b.py:4 is slow\nCheck: pytest\n\nfindings: 2",
+    "**Findings**\n\n**High priority**\n\n1. a.py:3 is wrong.\n\n**Pushback**\n\n- the brief is wrong\n\nfindings: 1",
+    "## Findings\n\nOne, in the parser.\n\n## The lock\n\n1. a.py:3 is wrong.\n\nfindings: 1",
     "I read a.py:3 first.\n\n## Details\n\n1. a.py:3 is wrong.\n\nfindings: 1",
     "**Findings**\n\n**1. a.py:3 is wrong**\n- Why: it is.\n\n**Notes**\n\n- High-level design in b.py:4 is fine.\n\nfindings: 1"])
 def test_an_ordinary_answer_that_was_counted_in_full_is_silent(text):
@@ -251,3 +253,23 @@ def test_a_lost_heading_or_one_of_several_bullets_shows():
 def test_a_bold_findings_label_ends_at_the_next_bold_one():
     text = "**Findings**\n\n- the lock is lost\n\n**Checks passed**\n\n1. Unit tests pass.\n\nfindings: 1"
     assert "stand outside" in F.summary_line(F.analyze(text))
+
+
+PROOF = "## Verification\n\nCONSULT-765F8164000CB005\n\n"
+
+
+@pytest.mark.parametrize("lost", [
+    "## Blockers\n\n- The lock is never released.", PROOF + "## Blockers\n\n- High - a.py:3 loses the lock.",
+    PROOF + "**Main issues**\n\n- a.py:3 loses the lock.", "# Review\n\n## Findings: 1\n\n- a.py:3 loses the lock.",
+    "**Findings**\n\n**High priority**\n\n- a.py:3 loses the lock.", "## 2. Findings\n\n- the lock is lost",
+    "**Findings**\n\n**a.py:3 loses the lock.**\nWhy: two workers can take it."])
+@pytest.mark.parametrize("head", ["## Checks passed", "## Not blockers", "**Checks passed**"])
+def test_the_findings_section_is_found_under_its_usual_names(lost, head):
+    if lost.startswith("#") and head.startswith("*") and "**" not in lost:
+        head = "## Notes"
+    text = "%s\n\n%s\n\n1. Unit tests pass.\n\nfindings: 1" % (lost, head)
+    assert "stand outside" in F.summary_line(F.analyze(text))
+
+
+def test_every_seat_is_told_to_number_only_its_findings():
+    assert "Number nothing else" in F.EVIDENCE_CLAUSE
