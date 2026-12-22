@@ -1,0 +1,75 @@
+"""The backstop: a finding that is lost shows, whatever the layout was. The answers are the ones six
+reviews found to lose a finding in some earlier version; the test loses each finding again, by hand."""
+import pytest
+
+import consult as C
+import findings as F
+import test_findings_layouts_20261222 as LAY
+import test_review_r1_20261222 as R1
+import test_review_r2_20261222 as R2
+import test_review_r3_20261222 as R3
+import test_review_r4_20261222 as R4
+import test_review_r5_20261222 as R5
+import test_review_r6_20261222 as R6
+
+
+def _answers():
+    """Every answer text the review tests are run on."""
+    out = {}
+    for mod in (LAY, R1, R2, R3, R4, R5, R6):
+        for fn in vars(mod).values():
+            for mark in getattr(fn, "pytestmark", []):
+                if mark.name != "parametrize" or "text" not in str(mark.args[0]):
+                    continue
+                for v in mark.args[1]:
+                    v = v if isinstance(v, tuple) else (v,)
+                    if isinstance(v[0], str):
+                        out[v[0]] = next((tuple(x) for x in v[1:] if isinstance(x, (list, tuple))
+                                          and "planted" in str(mark.args[0])), ())
+    return sorted(out.items())
+
+
+def test_any_finding_left_out_of_the_count_is_flagged():
+    silent, tried = [], 0
+    for text, planted in _answers():
+        if planted and "## Verification" not in text:
+            text = R6.V + text      # as its own test does: a copied line is no finding there
+        blocks = F.split_findings(text, planted)
+        for i, b in enumerate(blocks):
+            if not any(F._claims(ln) and not F._names_a_line(ln, 0) for ln in b.splitlines()):
+                continue            # a bullet with no place, severity or number: nothing to see
+            tried += 1
+            if not F.unplaced(text, blocks[:i] + blocks[i + 1:], planted):
+                silent.append((text, b))
+    assert tried > 100
+    assert not silent, silent[:3]
+
+
+@pytest.mark.parametrize("text", [
+    "1. Claim 1 holds.\n2. Claim 2 holds.\n\nFinding: a.py:3 divides by two",
+    "Finding: one\na.py:3\n\nFinding: two\nb.py:4", "Finding: a.py:3 is wrong.\nFinding: No guard at b.py:4.",
+    "1. The lock is lost\n   Check:\n   1. start run A\n2. The zero is wrong",
+    "1. a.py:3 is wrong\n\nHIGH: b.py:4 divides by two", "  1. HIGH a.py:3 lost lock\n\n  4. HIGH b.py:4 divides"])
+def test_a_finding_merged_into_another_is_flagged(text):
+    assert F.unplaced(text, [text])
+
+
+@pytest.mark.parametrize("text", [
+    "1. HIGH a.py:3 is wrong\n   Severity: HIGH\n   Finding: the guard is inverted\n   Check:\n   1. run it\n   2. read it\n\n"
+    "2. b.py:4 is wrong\n> y = 2\nWhy: it divides", "findings: 0\n\nAll claims hold.", "No findings.",
+    "## Verification\n\nTOKEN\n\n`a.py` line 9:\n```\nx = 1  # see b.py:4\n```\n\n## Findings\n\n1. a.py:3 is wrong"])
+def test_a_clean_answer_is_not_flagged(text):
+    res = F.analyze(text, planted=["x = 1  # see b.py:4"])
+    assert res["unplaced"] == [] and "not in the counted ones" not in F.summary_line(res)
+
+
+def test_the_flag_changes_no_count_and_is_in_the_summary():
+    res = F.analyze("1. a.py:3 is wrong\n\n## Notes\n\nb.py:4 is wrong too")
+    assert res["total"] == 1 and res["unplaced"] == ["b.py:4 is wrong too"] and not res["unrecognised"]
+    assert C._evidence_row(res)["unplaced"] == 1
+    assert "1 line(s) that look like part of a finding are not in the counted ones" in F.summary_line(res)
+
+
+def test_a_zero_beside_a_severity_or_a_place_says_so():
+    res = F.analyze("findings: 0\n\nClaim 1 holds (a.py:3).")
+    assert res["total"] == 0 and "read the answer" in F.summary_line(res)

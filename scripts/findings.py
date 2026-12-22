@@ -405,6 +405,60 @@ def split_findings(text, planted=()):
     return ["\n".join(b) for b in out]
 
 
+# `Finding:` with a sentence after it, whatever its first word.
+FINDING_SAID = re.compile(r"^\W*(?:finding|issue)[*_]*[ \t]*:(?:[*_ \t]*\S+){4}", re.I)
+
+
+def _claims(ln):
+    """Does this line cite a place, carry a severity, start an item or hold a field of a finding?"""
+    return bool(FILE_LINE.search(ln) or A_PLACE.search(ln) or SEVERITY_LINE.search(ln) or FINDING_SIGN.search(ln)
+                or _is_numbered(ln) or FINDING_SAID.match(ln)
+                or WHY.match(ln) or FALS.match(ln) or REPRO.match(ln) or SEARCHED.match(ln))
+
+
+def _merged(block):
+    """Lines inside one counted finding that look like the start of another."""
+    lines, out = block.splitlines(), []
+    head = ITEM_NUM.match(lines[0])
+    after = int(head.group(1)) + 1 if head and head.group(1) else None
+    left = len(lines[0]) - len(lines[0].lstrip())
+    fl = _fenced(lines)
+    for i, (ln, inf) in enumerate(fl[1:], 1):
+        if inf:
+            continue
+        m, indent = ITEM_NUM.match(ln), len(ln) - len(ln.lstrip())
+        if (SEVERITY_LINE.search(ln) and not re.match(r"^\W*severity\b", ln, re.I)
+                or m and m.group(1) and int(m.group(1)) == after and indent <= left
+                or _is_numbered(ln) and (FILE_LINE.search(ln) or FINDING_SIGN.search(ln) or _A_SEVERITY.search(ln))
+                or re.match(r"^\W*(?:finding|issue)[*_]*[ \t]*:", ln, re.I) and indent <= left and (
+                    not lines[i - 1].strip() or ITEM_ONE.match(lines[0]))):
+            out.append(ln.strip())
+    return out
+
+
+def unplaced(text, blocks, planted=()):
+    """The backstop: lines that look like part of a finding and are in none of the counted ones, or
+    look like a finding of their own inside another. Built on the raw answer, not on how it was
+    split, so a layout that loses a finding shows here instead of passing in silence. It changes no
+    count and no label: a false alarm costs one look."""
+    out, inside = [], {}
+    for b in blocks:
+        out += _merged(b)
+        for ln in b.splitlines():
+            inside[ln] = inside.get(ln, 0) + 1
+    proof = [w for w in (D.norm(D.unwrap_code(t)) for t in planted or ()) if w]
+    for ln in _lines(text):
+        if inside.get(ln):
+            inside[ln] -= 1
+        elif _claims(ln) and not _names_a_line(ln, 0):
+            rest = D.norm(ln)
+            for w in proof:
+                rest = rest.replace(w, " ")
+            if _claims(rest) and not _names_a_line(rest, 0):
+                out.append(ln.strip())
+    return out
+
+
 def says_zero(text, planted=()):
     """True only when the answer says, about the whole of itself, that it has no findings, and
     nothing in it looks like one. In doubt False: the answer is then NOT COUNTED."""
@@ -771,7 +825,8 @@ def assess_finding(block, files):
 def analyze(text, repo=None, named=(), planted=()):
     """`planted`: the texts of the lines this seat was asked to copy (its proof of reading)."""
     files = _Files(repo, named)
-    out = [assess_finding(b, files) for b in split_findings(text, planted)]
+    blocks = split_findings(text, planted)
+    out = [assess_finding(b, files) for b in blocks]
     counts = {QUOTE_VERIFIED: 0, SEARCH_VERIFIED: 0, CHECK_PROPOSED: 0, OPINION_DECLARED: 0,
               OPINION_UNDECLARED: 0}
     for f in out:
@@ -786,7 +841,8 @@ def analyze(text, repo=None, named=(), planted=()):
     # ZERO RECOGNISED IS NOT ZERO FOUND: "0 findings" is said only when the answer says so itself.
     unrecognised = bool(not out and (text or "").strip() and not says_zero(text, planted))
     return {"policy": dict(EVIDENCE_POLICY), "findings": out, "counts": counts,
-            "flags": flagged, "total": len(out), "unrecognised": unrecognised}
+            "flags": flagged, "total": len(out), "unrecognised": unrecognised,
+            "unplaced": [ln[:200] for ln in unplaced(text, blocks, planted)]}
 
 
 def summary_line(res):
@@ -804,4 +860,7 @@ def summary_line(res):
     if res["flags"].get("search_found_hits"):
         line += "; %d whose search found the text it said was missing" % \
             res["flags"]["search_found_hits"]
+    if res.get("unplaced"):
+        line += ("; %d line(s) that look like part of a finding are not in the counted ones: read the "
+                 "answer" % len(res["unplaced"]))
     return line

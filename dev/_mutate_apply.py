@@ -588,7 +588,7 @@ MUTATIONS = {
     # C6  a reproduction step is not recognised
     "C6": [('    repro = _repro_step(fl)', '    repro = False')],
     # C7  only the first finding is labelled
-    "C7": [('    out = [assess_finding(b, files) for b in split_findings(text, planted)]', '    out = [assess_finding(b, files) for b in split_findings(text, planted)[:1]]')],
+    "C7": [('    out = [assess_finding(b, files) for b in blocks]', '    out = [assess_finding(b, files) for b in split_findings(text, planted)[:1]]')],
     # C8  the clause is appended on every call
     "C8": [('    if EVIDENCE_MARKER in body:\n        return False', '    if False:\n        return False')],
     # C9  a round no longer appends the clause to the seats' copy
@@ -1097,6 +1097,14 @@ MUTATIONS = {
     "RT7": [('    except OSError:\n        return False\n\n\ndef _write_consent', '    except KeyError:\n        return False\n\n\ndef _write_consent')],
     "RT8": [('((?:[^\\w\\n]|_){200})(?:[^\\w\\n]|_)+', '([^\\w\\n]{200})[^\\w\\n]+')],
     "RT9": [('inside and _names_a_line(tail, 0)', 'inside and _names_a_line(tail)')],
+    # ---- the backstop for a lost finding (2026-12-22)
+    "BS1": [('        out += _merged(b)\n', '')],
+    "BS2": [('        elif _claims(ln) and not _names_a_line(ln, 0):', '        elif False:')],
+    "BS3": [('                rest = rest.replace(w, " ")', '                pass')],
+    "BS4": [('    if res.get("unplaced"):', '    if False:')],
+    "BS5": [('"unplaced": len(ev.get("unplaced") or [])', '"unplaced": 0')],
+    "BS6": [('                or _is_numbered(ln) or FINDING_SAID.match(ln)\n', '')],
+    "BS7": [('int(m.group(1)) == after and indent <= left', 'False')],
     "SD1": [('                    rec["cli_history"] = (', '                    rec["_dropped"] = (')],
     "SD2": [('                if not now or not isinstance(rec, dict) or', '                if not isinstance(rec, dict) or')],
     "SD3": [('            if old.get("cli") == seat.get("cli"):', '            if False:')],
