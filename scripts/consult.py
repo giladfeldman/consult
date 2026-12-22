@@ -2536,15 +2536,6 @@ def roster_for_tier(cfg, tier, session_model=None, installed=None):
     return out
 
 
-def seat_model(seat):
-    """The model id a seat asks for on its command line (or its `model` field), or ""."""
-    argv = (seat or {}).get("argv") or []
-    for i, tok in enumerate(argv[:-1]):
-        if tok in ("--model", "-m"):
-            return str(argv[i + 1])
-    return str((seat or {}).get("model") or "")
-
-
 def model_id_key(value):
     """A model id without its gateway and free-tier marks, so `opencode/deepseek-v4.1-flash-free`,
     `openrouter/deepseek/deepseek-v4.1-flash:free`, `DeepSeek V4.1 Flash (free)`, a dated id and

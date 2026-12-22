@@ -1,7 +1,6 @@
 """Cross-model review of 1.2.1 (Sonnet and Sol, 2026-12-22, round 2026-12-22-consult-v1.2.1-review/r1).
 Each probe was watched failing on the code before its fix."""
 import copy
-import io
 import json
 import os
 import threading

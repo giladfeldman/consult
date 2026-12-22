@@ -6,7 +6,7 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
-import findings as F  # noqa: E402
+import findings as F
 
 LINE = "mean = total / 2   # the mean of the three values"
 

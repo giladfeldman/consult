@@ -78,3 +78,8 @@ def test_a_consent_folder_that_cannot_be_written_is_a_clean_refusal(tmp_path, mo
 def test_a_numbered_finding_before_a_findings_heading_stays():
     res = F.analyze(V + "1. HIGH a.py:3 is wrong\n\n## Findings I could not confirm\n\nNothing more.")
     assert res["total"] == 1
+
+
+def test_a_seat_that_names_no_model_reads_as_none_everywhere():
+    assert C.seat_model({"argv": ["tool"]}) is None and C.seat_model(None) is None
+    assert C.same_model(C.seat_model({}), "x-1") is False
