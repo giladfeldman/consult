@@ -382,7 +382,7 @@ def split_findings(text, planted=()):
     a bullet that only carries a label (`- Why:`, `- Check:` ...) continue the finding above them.
     Nothing inside a fence, in the Verification section or copied for it starts a finding."""
     # The count at the end is about the whole answer, not a part of its last finding.
-    fl = _fenced(["" if DECLARED.match(ln) else ln for ln in without_verification(_lines(text), planted)])
+    fl = _fenced(["" if DECLARED.match(ln) and not HEADING.match(ln) else ln for ln in without_verification(_lines(text), planted)])
     steps = _numbered_steps(fl)
     named = any(not inf and i not in steps and (_is_numbered(ln) or ITEM_ONE.match(ln))
                 for i, (ln, inf) in enumerate(fl))
@@ -419,21 +419,28 @@ ANY_PLACE = re.compile(r"(?<![\w:/])[A-Za-z_][\w./\\-]{0,200}(?::|:L|#L)\d{1,6}\
 # A severity in any spelling where one is a label: `[Low]`, `(medium)`, `| high |`, `Low severity`.
 ANY_SEVERITY = re.compile(r"[(\[|][*_` \t]*(?:critical|high|medium|med|low|major|minor|blocker)[*_` \t]*[)\]|:]|"
                           r"\b(?:critical|high|medium|low)[- ]severity\b|^[-*_#> \t]*(?:major|minor|blocker)[*_]*:", re.I)
+GRADED = re.compile(r"^[-*_#>|\[( \t]*(?:(?:CRITICAL|HIGH|MEDIUM|MED|LOW)\b|(?:Critical|High|Medium|Med|Low)[*_ \t]*[\])|:])")
 MAX_CLAIM_LINE = 5000
 MAX_SEEN = 300
+
+
+def _squeeze(ln):
+    """One blank for each run of them after the first word: some patterns are slow on a long run."""
+    return re.sub(r"(?<=\S)[^\S\n]{2,}", " ", ln)
 
 
 def _claims(ln):
     """Does this line cite a place, carry a severity, start an item or hold a field of a finding?"""
     if len(ln) > MAX_CLAIM_LINE:
         return True
+    ln = _squeeze(ln)
     return bool(FILE_LINE.search(ln) or A_PLACE.search(ln) or ANY_PLACE.search(ln) or SEVERITY_LINE.search(ln)
                 or FINDING_SIGN.search(ln) or ANY_SEVERITY.search(ln) or _is_numbered(ln) or FINDING_SAID.match(ln)
                 or _is_field(ln))
 
 
 # `findings: 3` alone on a line, with an optional remark: the count the clause asks each seat for.
-DECLARED = re.compile(r"^" + _MARK + r"(?:total[ \t]+)?findings[*_`]*[ \t]*:[*_` \t]*(\d{1,3})[*_`]*"
+DECLARED = re.compile(r"^" + _MARK + r"(?:total[ \t]+)?findings[*_`]*[ \t]*:[*_` \t]*(\d{1,4})(?!,?\d)[*_`]*"
                       r"(?:[. \t]*|[ \t]*[(,;\u2013\u2014-][^\n]*)$", re.I)
 
 
@@ -459,6 +466,7 @@ def _merged(block):
     for i, ln in enumerate(lines[1:], 1):
         if len(ln) > MAX_CLAIM_LINE:
             continue
+        ln = _squeeze(ln)
         m, indent = ITEM_NUM.match(ln), len(ln) - len(ln.lstrip())
         here, start = _places(ln), indent <= left and (
             not lines[i - 1].strip() or re.match(r"[-*][ \t]", ln))
@@ -932,11 +940,13 @@ def summary_line(res):
     if res["flags"].get("search_found_hits"):
         line += "; %d whose search found the text it said was missing" % \
             res["flags"]["search_found_hits"]
-    # The answer's own count settles it in any layout; the search for stray lines is for an answer
-    # that gives none.
+    # The answer's own count settles it in any layout; the search for stray lines is for an answer that
+    # gives none. A stray line that opens with a severity is named even when the counts agree: numbered
+    # "checks passed" can add up to the number of bulleted findings that were lost.
+    graded = [ln for ln in res.get("unplaced") or [] if len(ln) <= MAX_CLAIM_LINE and GRADED.search(ln)]
     if declared is not None and declared != res["total"]:
         line += ("; COUNT MISMATCH: the answer says it has %d finding(s): read the answer" % declared)
-    elif declared is None and res.get("unplaced"):
+    elif graded or declared is None and res.get("unplaced"):
         line += ("; %d line(s) that look like part of a finding are not in the counted ones: read the "
-                 "answer" % len(res["unplaced"]))
+                 "answer" % len(res["unplaced"] if declared is None else graded))
     return line

@@ -131,7 +131,7 @@ opinion is welcome, but it says so, and it is shown as one.
   number, the summary says `COUNT MISMATCH`. If it recognised no finding at all, it says `findings NOT
   COUNTED`. For an answer that gives no count, it reports lines that look like part of a finding and
   were not counted (`unplaced` in `findings.json`). That last check is a net with holes: it came up on
-  52 of 94 past answers, not sorted into false alarms and real ones, and it cannot see a lost line with
+  54 of 98 past answers, not sorted into false alarms and real ones, and it cannot see a lost line with
   no file line, severity, number or field label. Read the answers themselves for anything that matters.
 - Every `ROUND.json`, every `findings.json` and the first line of every report name the rule that
   labelled it (`Evidence policy evidence-v2 (always on)`), so an old round can be read correctly.

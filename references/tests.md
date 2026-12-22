@@ -105,8 +105,10 @@ suite on disk is listed here (a test checks that the list is complete):
   mutations RU1-RU16
 - `test_review_r6_20261222.py` - sixth review: only lines known to be the proof of reading are taken
   out, a step never takes the findings after it, a zero with a remark; mutations RT1-RT9
+- `test_guards_20261222.py` - one probe for each guard of the findings reader and the consent lock that a
+  later rule had come to hide
 - `test_unplaced_20261222.py` - the backstop: every finding of every review answer is left out of the count
-  in turn and must raise the flag, and each answer gives its own count to compare; mutations BS1-BS23
+  in turn and must raise the flag, and each answer gives its own count to compare; mutations BS1-BS26
 - `test_drift_forbidden_20261219.py` - `model_drift --probe-next` never contacts a seat a
   `forbidden` rule names
 - `test_model_drift_skip_20261219.py` - `model_drift --scan` honours the configured skip list (a
@@ -171,5 +173,5 @@ suite on disk is listed here (a test checks that the list is complete):
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 524 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 527 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

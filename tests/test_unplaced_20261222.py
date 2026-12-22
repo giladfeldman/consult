@@ -175,3 +175,26 @@ def test_the_count_line_is_no_part_of_the_last_finding():
     text = "1. a.py:3 loses the lock when two workers start at once on one queue."
     with_count = F.analyze(text + "\n\nfindings: 1")
     assert with_count["flags"] == F.analyze(text)["flags"] and with_count["flags"]["no_reasoning"] == 1
+
+
+# Tenth review (r12).
+def test_numbered_checks_do_not_stand_in_for_lost_findings():
+    text = ("## Findings\n\n- [HIGH] a.py:3 loses the lock.\n- [LOW] b.py:4 divides by zero.\n\n"
+            "## Checks passed\n\n1. Unit tests pass.\n2. Build passes.\n\nfindings: 2")
+    assert "2 line(s) that look like part of a finding" in F.summary_line(F.analyze(text))
+
+
+def test_a_count_heading_still_ends_the_finding_above_it():
+    res = F.analyze("1. a.py:3 loses the lock.\n\n## Findings: 1\nCheck: pytest")
+    assert res["findings"][0]["label"] == F.OPINION
+
+
+def test_a_large_count_is_read_whole_or_not_at_all():
+    assert F.declared_count("findings: 1000") == 1000 and F.declared_count("findings: 1,000") is None
+
+
+def test_long_blanks_inside_many_lines_are_quick():
+    t = time.time()
+    F.analyze(ONE + "\n\n## Appendix\n" + ("HIGH" + " " * 200 + "none" + " " * 200 + "x\n") * 100)
+    F.analyze(ONE + "\n" + ("HIGH" + " " * 200 + "none" + " " * 200 + "x\n") * 100)
+    assert time.time() - t < 20
