@@ -25,7 +25,7 @@ student conditions).
   look like part of a finding are not in the counted ones: read the answer") and listed in the
   `findings.json` (`unplaced`). It changes no count and no label. Measured: we replayed the
   answers that had made earlier versions lose a finding (112 losses); 15 were already `NOT COUNTED`,
-  97 raise this flag, none is silent. It spoke up on 29 of 84 past answers; we have not sorted those
+  97 raise this flag, none is silent. It spoke up on 39 of 91 past answers; we have not sorted those
   into false alarms and real ones, so read it as "look", not "error". A lost bullet with no file line,
   severity, number or field label (`Why:`, `Check:` ...) still shows nothing.
 

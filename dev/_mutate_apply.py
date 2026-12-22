@@ -605,7 +605,7 @@ MUTATIONS = {
     # C14 a numbered line inside a fence switches the answer to numbered mode
     "C14": [('    named = any(not inf and i not in steps and', '    named = any(i not in steps and')],
     # C15 a ~~~ fence is not a fence
-    "C15": [('FENCE = re.compile(r"^\\s*(```|~~~)")', 'FENCE = re.compile(r"^\\s*(```)")')],
+    "C15": [('FENCE = re.compile(r"^\\s*(`{3,}|~{3,})")', 'FENCE = re.compile(r"^\\s*(```)")')],
     # C16 a `- Why:` bullet starts a new finding
     "C16": [('        return bool(ITEM_BUL.match(ln)) and not LABEL_BULLET.match(ln)', '        return bool(ITEM_BUL.match(ln))')],
     # C17 `Test: none` is a reproduction step
@@ -1099,12 +1099,17 @@ MUTATIONS = {
     "RT9": [('inside and _names_a_line(tail, 0)', 'inside and _names_a_line(tail)')],
     # ---- the backstop for a lost finding (2026-12-22)
     "BS1": [('        out += _merged(b)\n', '')],
-    "BS2": [('        elif _claims(ln) and not _names_a_line(ln, 0):', '        elif False:')],
-    "BS3": [('                rest = rest.replace(w, " ")', '                pass')],
+    "BS2": [('        elif _claims(ln):\n', '        elif False:\n')],
+    "BS3": [('    proof = _proof_lines(lines, planted)', '    proof = set()')],
     "BS4": [('    if res.get("unplaced"):', '    if False:')],
     "BS5": [('"unplaced": len(ev.get("unplaced") or [])', '"unplaced": 0')],
-    "BS6": [('                or _is_numbered(ln) or FINDING_SAID.match(ln)\n', '')],
+    "BS6": [('                or FINDING_SIGN.search(ln) or _is_numbered(ln) or FINDING_SAID.match(ln)\n', '                or FINDING_SIGN.search(ln)\n')],
     "BS7": [('int(m.group(1)) == after and indent <= left', 'False')],
+    "BS8": [('ANY_PLACE.search(ln) or ', '')],
+    "BS9": [('\n                or NO_EVIDENCE.match(ln))', ')')],
+    "BS10": [('        lines[at] = ""              # a fence that never closes hides nothing here', '        pass')],
+    "BS11": [('                or new and start and re.match(r"[-*#]|__", ln.lstrip())\n', '')],
+    "BS12": [('fence[0] == mark[0] and len(fence) >= len(mark)', 'fence[0] == mark[0]')],
     "SD1": [('                    rec["cli_history"] = (', '                    rec["_dropped"] = (')],
     "SD2": [('                if not now or not isinstance(rec, dict) or', '                if not isinstance(rec, dict) or')],
     "SD3": [('            if old.get("cli") == seat.get("cli"):', '            if False:')],

@@ -130,7 +130,7 @@ opinion is welcome, but it says so, and it is shown as one.
   recognises no finding at all, the summary says `findings NOT COUNTED`. When lines that look like part
   of a finding are in none of the counted ones, it says how many and lists them in `findings.json`
   (`unplaced`). Measured for 1.2.1: of 112 findings that earlier versions had lost, none stays silent.
-  The flag came up on 29 of 84 past answers, not sorted into false alarms and real ones. A lost
+  The flag came up on 39 of 91 past answers, not sorted into false alarms and real ones. A lost
   bullet with no file line, severity, number or field label still shows nothing, so read the answers
   themselves for anything that matters.
 - Every `ROUND.json`, every `findings.json` and the first line of every report name the rule that

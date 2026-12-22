@@ -106,7 +106,7 @@ NO_STEP = re.compile(r"^[\s`*_]*(none|n/?a|-+|no|nothing|not applicable)?[\s`*_.
 WHY = re.compile(r"^\s*[-*]?\s*\**(why|reason|reasoning|because)\**\s*:\s*(.+)", re.I)
 FALS = re.compile(r"^\s*[-*]?\s*\**(wrong if|falsifier|falsified if|would be wrong if)\**\s*:"
                   r"\s*\S", re.I)
-FENCE = re.compile(r"^\s*(```|~~~)")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 LABEL_BULLET = re.compile(r"^[-*]\s+\**(why|reason|reasoning|because|wrong if|falsifier|"
                           r"falsified if|would be wrong if|check|reproduce|repro|test|run|"
                           r"verify|searched|no evidence available|no evidence)\**\s*:", re.I)
@@ -184,6 +184,11 @@ def ensure_evidence_clause(brief_path):
     return True
 
 
+def _closes(fence, mark):
+    """A fence of four backticks may hold one of three; only its own kind, as long or longer, ends it."""
+    return fence[0] == mark[0] and len(fence) >= len(mark)
+
+
 def _fenced(lines):
     """[(line, inside_a_fence)] -- a fence opens with ``` or ~~~ and closes with the same."""
     out, mark = [], None
@@ -192,7 +197,7 @@ def _fenced(lines):
         if m:
             if mark is None:
                 mark = m.group(1)
-            elif m.group(1) == mark:
+            elif _closes(m.group(1), mark):
                 mark = None
             out.append((ln, True))
             continue
@@ -246,7 +251,7 @@ def _never_closed(lines):
         m = FENCE.match(ln)
         if m and mark is None:
             mark, at = m.group(1), i
-        elif m and m.group(1) == mark:
+        elif m and _closes(m.group(1), mark):
             mark = at = None
     return at
 
@@ -405,34 +410,70 @@ def split_findings(text, planted=()):
     return ["\n".join(b) for b in out]
 
 
-# `Finding:` with a sentence after it, whatever its first word.
-FINDING_SAID = re.compile(r"^\W*(?:finding|issue)[*_]*[ \t]*:(?:[*_ \t]*\S+){4}", re.I)
+# `Finding:` with a sentence after it, whatever its first word, and a numbered one behind a bullet.
+FINDING_SAID = re.compile(r"^\W*(?:finding|issue)[*_]*[ \t]*(?:#?\d|:(?:[*_ \t]*\S+){4})", re.I)
+# `Makefile:12` has no extension, so nothing else here takes it for a place.
+ANY_PLACE = re.compile(r"(?<![\w:/])[A-Za-z_][\w./\\-]{0,200}:\d{1,6}\b")
+MAX_CLAIM_LINE = 5000
 
 
 def _claims(ln):
     """Does this line cite a place, carry a severity, start an item or hold a field of a finding?"""
-    return bool(FILE_LINE.search(ln) or A_PLACE.search(ln) or SEVERITY_LINE.search(ln) or FINDING_SIGN.search(ln)
-                or _is_numbered(ln) or FINDING_SAID.match(ln)
-                or WHY.match(ln) or FALS.match(ln) or REPRO.match(ln) or SEARCHED.match(ln))
+    if len(ln) > MAX_CLAIM_LINE:
+        return True
+    return bool(FILE_LINE.search(ln) or A_PLACE.search(ln) or ANY_PLACE.search(ln) or SEVERITY_LINE.search(ln)
+                or FINDING_SIGN.search(ln) or _is_numbered(ln) or FINDING_SAID.match(ln)
+                or WHY.match(ln) or FALS.match(ln) or REPRO.match(ln) or SEARCHED.match(ln)
+                or NO_EVIDENCE.match(ln))
 
 
 def _merged(block):
     """Lines inside one counted finding that look like the start of another."""
     lines, out = block.splitlines(), []
+    at = _never_closed(lines)
+    if at is not None:
+        lines[at] = ""              # a fence that never closes hides nothing here
     head = ITEM_NUM.match(lines[0])
     after = int(head.group(1)) + 1 if head and head.group(1) else None
     left = len(lines[0]) - len(lines[0].lstrip())
-    fl = _fenced(lines)
-    for i, (ln, inf) in enumerate(fl[1:], 1):
-        if inf:
+    seen = _places(lines[0])
+    for i, (ln, inf) in enumerate(_fenced(lines)[1:], 1):
+        if inf or len(ln) > MAX_CLAIM_LINE:
             continue
         m, indent = ITEM_NUM.match(ln), len(ln) - len(ln.lstrip())
+        here, start = _places(ln), indent <= left and not lines[i - 1].strip()
+        new = here and not any(_same_place(x, y) for x in here for y in seen)
         if (SEVERITY_LINE.search(ln) and not re.match(r"^\W*severity\b", ln, re.I)
                 or m and m.group(1) and int(m.group(1)) == after and indent <= left
-                or _is_numbered(ln) and (FILE_LINE.search(ln) or FINDING_SIGN.search(ln) or _A_SEVERITY.search(ln))
+                or _is_numbered(ln) and (here or FINDING_SIGN.search(ln) or _A_SEVERITY.search(ln))
+                or new and start and re.match(r"[-*#]|__", ln.lstrip())
                 or re.match(r"^\W*(?:finding|issue)[*_]*[ \t]*:", ln, re.I) and indent <= left and (
-                    not lines[i - 1].strip() or ITEM_ONE.match(lines[0]))):
+                    start or ITEM_ONE.match(lines[0]))):
             out.append(ln.strip())
+        seen += here
+    return out
+
+
+def _proof_lines(lines, planted):
+    """Indexes, in the Verification section only, of the first copy of each planted line and of a line
+    right above it that only names its place."""
+    start, stop = _proof_section(lines)
+    out = set()
+    if start is None:
+        return out
+    for want in [D.norm(D.unwrap_code(t)) for t in planted or ()]:
+        for i in range(start + 1, stop if want else start + 1):
+            ln = D.norm(lines[i])
+            at = ln.find(want)
+            if at == -1 or i in out or not _names_a_line(ln[:at]) or not _names_a_line(ln[at + len(want):], 0):
+                continue
+            out.add(i)
+            j = i - 1
+            while j > start and (not lines[j].strip() or FENCE.match(lines[j])):
+                j -= 1
+            if j > start and _names_a_line(lines[j], 0):
+                out.add(j)
+            break
     return out
 
 
@@ -446,16 +487,15 @@ def unplaced(text, blocks, planted=()):
         out += _merged(b)
         for ln in b.splitlines():
             inside[ln] = inside.get(ln, 0) + 1
-    proof = [w for w in (D.norm(D.unwrap_code(t)) for t in planted or ()) if w]
-    for ln in _lines(text):
+    lines = _lines(text)
+    proof = _proof_lines(lines, planted)
+    for i, ln in enumerate(lines):
+        if i in proof:
+            continue
         if inside.get(ln):
             inside[ln] -= 1
-        elif _claims(ln) and not _names_a_line(ln, 0):
-            rest = D.norm(ln)
-            for w in proof:
-                rest = rest.replace(w, " ")
-            if _claims(rest) and not _names_a_line(rest, 0):
-                out.append(ln.strip())
+        elif _claims(ln):
+            out.append(ln.strip())
     return out
 
 

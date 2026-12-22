@@ -1,5 +1,7 @@
 """The backstop: a finding that is lost shows, whatever the layout was. The answers are the ones six
 reviews found to lose a finding in some earlier version; the test loses each finding again, by hand."""
+import time
+
 import pytest
 
 import consult as C
@@ -36,7 +38,7 @@ def test_any_finding_left_out_of_the_count_is_flagged():
             text = R6.V + text      # as its own test does: a copied line is no finding there
         blocks = F.split_findings(text, planted)
         for i, b in enumerate(blocks):
-            if not any(F._claims(ln) and not F._names_a_line(ln, 0) for ln in b.splitlines()):
+            if not any(F._claims(ln) for ln in b.splitlines()):
                 continue            # a bullet with no place, severity or number: nothing to see
             tried += 1
             if not F.unplaced(text, blocks[:i] + blocks[i + 1:], planted):
@@ -73,3 +75,38 @@ def test_the_flag_changes_no_count_and_is_in_the_summary():
 def test_a_zero_beside_a_severity_or_a_place_says_so():
     res = F.analyze("findings: 0\n\nClaim 1 holds (a.py:3).")
     assert res["total"] == 0 and "read the answer" in F.summary_line(res)
+
+
+# Seventh review, of this flag alone (round 2026-12-22-consult-v1.2.1-review/r8): each was silent.
+ONE = "1. a.py:3 loses the lock.\nCheck: run test_lock\nWhy: a second worker can take the lock first."
+
+
+@pytest.mark.parametrize("rest", [
+    "## Minor\n\n- [LOW] The message has a typo.", "## Minor\n\nLOW: the docstring is stale.", "## Other\n\n**HIGH** the lock is never released",
+    "## Other\n\nFile: `b.py:4`\n> if not ok:", "### scripts/b.py:40\nThe divisor can be zero.", "## Division by zero\nb.py:4: 1/0",
+    "## Also\n\nThe lock is never released.\nNo evidence available: I could not run it.",
+    "## Other\n- Makefile:12 deletes the wrong directory.", "## Other\n- Finding 2: worker leaks memory.",
+    "```python\nrun_test()\n\n2. HIGH b.py:4 leaks memory.", "````\n```\nx = 1\n````\n\n## Other\n\nHIGH: b.py:4 leaks memory",
+    "- Severity: HIGH - b.py:4 leaks memory.", "Other problems:\n\n- b.py:4 divides by two\n- c.py:5 never closes the file",
+    "**b.py:4 divides by two**\nWhy: it does."])
+def test_every_mark_of_a_lost_finding_is_seen(rest):
+    res = F.analyze(ONE + "\n\n" + rest)
+    assert res["unplaced"] or res["total"] > 1, res
+
+
+def test_a_planted_line_cited_again_is_still_seen():
+    text = "## Verification\n\nb.py:4\n\n## Findings\n" + ONE + "\n\n## Other findings\n- b.py:4 leaks memory."
+    assert F.analyze(text, planted=["b.py:4"])["unplaced"] == ["- b.py:4 leaks memory."]
+
+
+@pytest.mark.parametrize("unit", ["b.py:4 ", "HIGH ", "a: ", "1. ", "> ", "Finding: ", "L9 ", "a/", "- a "])
+def test_the_flag_is_quick_on_a_long_line(unit):
+    t = time.time()
+    F.analyze(ONE + "\n\n## Other findings\n" + unit * 16000, planted=["b.py:4"])
+    F.analyze("## Verification\n\n" + unit * 16000 + "\n\n" + ONE, planted=["b.py:4"])
+    assert time.time() - t < 20
+
+
+def test_a_quoted_sample_with_its_own_fence_is_no_finding():
+    res = F.analyze(ONE + "\n````\n```\n2. HIGH b.py:4 is a sample\n```\n````\n\nEnd.")
+    assert res["total"] == 1 and res["unplaced"] == []

@@ -228,3 +228,8 @@ def test_a_version_from_a_timed_out_tool_is_not_used(monkeypatch):
     monkeypatch.setattr(C, "seat_binary", lambda *a: ("/x/late-tool", "t"))
     monkeypatch.setattr(C, "launch_seat", lambda *a, **k: ("2.0.0", "", 0, True))
     assert C.cli_version(_cfg(), "sonnet") is None
+
+
+def test_a_severity_between_the_number_and_the_colon():
+    res = F.analyze("Finding 1 (HIGH): the lock is lost\nFinding 2 [LOW] - the text is stale")
+    assert [f["head"][:9] for f in res["findings"]] == ["Finding 1", "Finding 2"]

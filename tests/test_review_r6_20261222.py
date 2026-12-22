@@ -46,6 +46,7 @@ def test_a_step_never_takes_the_findings_after_it(text, n):
 @pytest.mark.parametrize("text", [
     "findings: 0 - consent locking\n\n## Finding parser\n\nIt loses a finding.",
     "findings: 0 (consent locking)\n\n## Finding parser\n\nAt scripts/findings.py:262 a finding is lost.",
+    "No issues found.\n\nA table is read as zero (HIGH).",
     "**Claim 1** - proof\nNo issues found.\n\n**Claim 2** - zero\nA table is read as zero.",
     "**Claim 1** - proof\n\nNo issues found.\n\n**Claim 2** - zero\n\nDoes not hold: a table is read as zero."])
 def test_a_zero_about_one_part_is_not_the_answer(text):
