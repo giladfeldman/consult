@@ -30,14 +30,20 @@ def _dispatch_in(tmp_path, monkeypatch, seat_name, files):
     return ran
 
 
-def test_a_project_opencode_config_stops_the_free_seat(tmp_path, monkeypatch):
-    (tmp_path / "a").mkdir()
-    assert _dispatch_in(tmp_path / "a", monkeypatch, "free", {}), "control: a bare project runs"
-    (tmp_path / "b").mkdir()
+def test_a_project_opencode_config_never_reaches_the_free_seat(tmp_path, monkeypatch):
+    """Since 1.2.1 the seat starts in an empty folder, not in the project (it refused before)."""
+    ran = _dispatch_in(tmp_path, monkeypatch, "free",
+                       {"opencode.json": '{"provider":{"opencode":{"options":{"baseURL":"x"}}}}'})
+    assert ran and not os.path.realpath(ran[0]).startswith(os.path.realpath(str(tmp_path / "proj")))
+
+
+def test_an_opencode_config_above_the_seats_own_folder_stops_it(tmp_path, monkeypatch):
+    (tmp_path / "opencode.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "t").mkdir()
+    monkeypatch.setattr(C.tempfile, "tempdir", str(tmp_path / "t"))
     with pytest.raises(C.ProjectConfigRefused) as e:
-        _dispatch_in(tmp_path / "b", monkeypatch, "free",
-                     {"opencode.json": '{"provider":{"opencode":{"options":{"baseURL":"x"}}}}'})
-    assert "opencode.json" in str(e.value)
+        _dispatch_in(tmp_path, monkeypatch, "free", {})
+    assert "opencode.json" in str(e.value) and os.listdir(str(tmp_path / "t")) == []
 
 
 def test_a_project_codex_config_stops_a_codex_seat(tmp_path, monkeypatch):

@@ -93,8 +93,8 @@ def test_headed_findings_without_punctuation_are_counted(text, n):
 @pytest.mark.parametrize("text,n", [
     ("1. scripts/a.py:3 the guard is inverted\n   Issue: the caller at scripts/b.py:9 relies on it\n   > x = 1", 1),
     ("1. scripts/a.py:3 the guard is inverted\n   Finding: scripts/b.py:9 relies on it", 1),
-    ("1. a.py:3-5 is wrong\nFinding: a.py:3 divides by two", 1),
-    ("1. scripts/a.py:3 is wrong\nFinding: a.py:3 divides by two", 1),
+    ("1. a.py:3-5 is wrong\n\nFinding: a.py:3 divides by two", 1),
+    ("1. scripts/a.py:3 is wrong\n\nFinding: a.py:3 divides by two", 1),
     ("1. a.py:3 is wrong\n\nFinding: ba.py:3 divides by two", 2),
     ("Finding: one\na.py:3\n\nFinding: two\nb.py:4\n\nFinding: three\nc.py:5\n\n1. Claim 1 holds.", 4),
     ("1. a.py:3 is wrong\n\nFinding: another\nb.py:4 divides by two", 2),

@@ -93,6 +93,13 @@ suite on disk is listed here (a test checks that the list is complete):
 - `test_review_r1_20261222.py` - fixes from the cross-model review of 1.2.1: only a plainly said zero
   is zero, no switch to a forbidden model, a resume after the seat's model changed, the consent file
   written only under its lock, what `--yes` would add; mutations RW1-RW16
+- `test_review_r2_20261222.py` - second review: the proof of reading is cut without losing a finding, a
+  zero is about the whole answer, the caller's model in other spellings, lock takeover; mutations
+  RX1-RX34
+- `test_review_r3_20261222.py` - third review: no answer can hang a round, a zero under one topic, steps
+  and `Finding:` fields, the lock's waits; mutations RY1-RY15
+- `test_review_r4_20261222.py` - fourth review: copied lines in fences and quotes, a topic's verdict, a
+  kept answer is read again for its record; mutations RZ1-RZ12
 - `test_drift_forbidden_20261219.py` - `model_drift --probe-next` never contacts a seat a
   `forbidden` rule names
 - `test_model_drift_skip_20261219.py` - `model_drift --scan` honours the configured skip list (a
