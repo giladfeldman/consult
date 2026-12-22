@@ -41,8 +41,8 @@ def test_two_bold_findings_stay_two(repo):
     assert F.analyze(text, repo)["total"] == 2
 
 
-@pytest.mark.parametrize("text", ["findings: 0", "**Findings:** none", "I read sub/a.py:3; findings: 0.",
-                                  "No findings. sub/a.py:3 is right.", "Finding: none"])
+@pytest.mark.parametrize("text", ["findings: 0", "**Findings:** none", "I read sub/a.py; findings: 0.",
+                                  "No findings. sub/a.py is right.", "Finding: none"])
 def test_a_real_zero_stays_zero(repo, text):
     res = F.analyze(text, repo)
     assert res["total"] == 0 and not res["unrecognised"]

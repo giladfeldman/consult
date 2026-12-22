@@ -11,14 +11,15 @@ student conditions).
 - **The `free` seat works in a project that has its own `opencode.json` or `.opencode`.** It was
   refused there, because such a file can send the brief elsewhere. It now starts in an empty
   temporary folder, where OpenCode does not read the project's settings, and opens the files by path.
-- **The `free` seat is never your own model.** With `--caller <your model id>` it takes another
+- **The `free` seat avoids your own model.** With `--caller <your model id>` it takes another
   model from `free_models` in `seats.json`, and asks for consent for that one. The default is now
   `mimo-v2.6-flash-free` (was `deepseek-v4.1-flash-free`, the model many free users work with). A seat that still
   is the caller's model is labelled `SAME-MODEL`.
 - **Findings written in bold are counted.** `**1. ...**`, `**1.** ...`, `Finding 1:` and a single
   `Finding:` were not recognised, so an answer with two correct findings was summed up as
-  "0 finding(s)". An answer that cites file lines in a layout consult does not know now says
-  `findings NOT COUNTED` instead of zero.
+  "0 finding(s)". Zero is now reported only for a line that says just `findings: 0`, or for a plain
+  "No issues found." in an answer that cites no line of a file. Anything else says
+  `findings NOT COUNTED`: read the answer.
 
 And smaller ones:
 
@@ -30,7 +31,7 @@ And smaller ones:
   counted as findings; `ROUND.json` says when an answer's findings were
   not counted (`evidence.unrecognised`) and which model the caller named (`caller_model`); your
   model is recognised in other spellings (`MiMo V2.6 Flash`); the consent file is not written while
-  another run holds it; the consent message names the substitutes that `--yes` would approve as well.
+  another run holds it, and a consent that could not be written is not reported as recorded; the consent message names the substitutes that `--yes` would approve as well.
 - **Tool versions are documented, and an update never asks for consent again.** The version of each
   seat's command-line tool is kept in the consent record with a history of changes, and in every seat
   row of `ROUND.json`. A change prints one line, `claude 2.1.348 -> 2.1.354, consent carried over`.

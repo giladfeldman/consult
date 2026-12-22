@@ -138,7 +138,8 @@ def _write_json(path, obj, attempts=25):
       staging file -- now it carries the pid;
     * on Windows `os.replace` raises `PermissionError` when another process holds the target
       mid-swap, so a concurrent update did not merely lose data, it CRASHED the caller. Retry
-      briefly; a ledger write is advisory and must never take a run down with it.
+      briefly; a ledger write is advisory and must never take a run down with it. The result says
+    whether it was written: a consent that was not is never reported as recorded.
     """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = "%s.%d.tmp" % (path, os.getpid())
@@ -147,13 +148,14 @@ def _write_json(path, obj, attempts=25):
     for i in range(attempts):
         try:
             os.replace(tmp, path)
-            return
+            return True
         except PermissionError:
             time.sleep(0.02 * (i + 1))
     try:
         os.unlink(tmp)
     except OSError:
         pass
+    return False
 
 
 # The configuration in force for this process. Helper commands that run outside any seat (the
@@ -2558,10 +2560,9 @@ def same_model(a, b):
     return bool(a and b) and (a == b or any(x.endswith(sep + y) for x, y in ((a, b), (b, a)) for sep in "-.:"))
 
 
-def _may_be_same_model(mine, model_id):
-    """`mimo-2.6-flash` matches no id, but it names the family of `mimo-v2.6-flash`."""
-    family = re.match(r"[a-z]*", model_id_key(model_id)).group(0)
-    return not family or family in re.findall(r"[a-z]+", mine)
+def _listed_models(cfg):
+    seats = [s for s in (cfg.get("seats") or {}).values() if isinstance(s, dict)]
+    return [m for m in [seat_model(s) for s in seats] + [m for s in seats for m in s.get("free_models") or []] if m]
 
 
 def avoid_caller_model(cfg, caller_model):
@@ -2595,21 +2596,18 @@ def same_model_label(cfg, caller, seat_names):
     labels = []
     given = (cfg.get("_caller") or {}).get("model") or ""
     mine = model_id_key(given)
-    if not re.search(r"\d", mine):
-        mine = ""           # "unknown" or "my model" names no model; a real id carries a version
     same = [n for n in seat_names if mine and n != caller
             and same_model(seat_model(cfg["seats"].get(n)), mine)]
     if same:
         labels.append("SAME-MODEL (%s runs the caller's own model, %s)" % (", ".join(same), mine))
-    # A model ID was given and every seat's own id was compared with it. A name in prose, or an id
-    # of the same family that matches nothing ("mimo-2.6-flash"), proves no difference.
-    if (caller == "unknown" and re.match(r"^[a-z0-9.:-]+$", mine) and " " not in given.strip()
-            and seat_names and all(
-                n in same or not _may_be_same_model(mine, seat_model(cfg["seats"].get(n)))
-                for n in seat_names)):
+    # The caller names a model consult lists, so every seat's id was compared with a known one. A
+    # name it does not list (an alias, a typing error) proves no difference.
+    if caller == "unknown" and seat_names and any(same_model(m, mine) for m in _listed_models(cfg)) and all(
+            seat_model(cfg["seats"].get(n)) for n in seat_names):
         return labels
     if caller == "unknown":
-        labels.append("CALLER-UNKNOWN (pass --caller; a seat may be the same model as you)")
+        labels.append("CALLER-UNKNOWN (%s; a seat may be the same model as you)"
+                      % ("consult does not list the model %r" % given if given else "pass --caller"))
         return labels
     fam = {"opus": "claude", "sonnet": "claude", "fable": "claude", "haiku": "claude",
            "claude": "claude", "sol": "openai", "luna": "openai", "openai": "openai"}.get(caller)
@@ -3280,6 +3278,13 @@ def consented(cfg, seat_name, env=None):
     return rec.get("fingerprint") == consent_fingerprint(seat, cfg, env)
 
 
+def _write_consent(lock, data):
+    """Only while the lock is still ours: another run may have taken it over during a long pause."""
+    if not lock.held or not _write_json(CONSENT_PATH, data):
+        raise ConsentFileBusy("the consent file %s was taken over by another consult run or could "
+                              "not be written, so nothing was recorded" % CONSENT_PATH)
+
+
 def record_consent(cfg, seat_names):
     with _ConsentLock(CONSENT_PATH) as lock:
         if not lock.held:
@@ -3295,7 +3300,7 @@ def record_consent(cfg, seat_names):
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
             if old.get("cli") == seat.get("cli"):    # the same tool keeps its version history
                 appr[n].update({k: old[k] for k in ("cli_version", "cli_history") if k in old})
-        _write_json(CONSENT_PATH, data)
+        _write_consent(lock, data)
 
 
 # A TOOL'S VERSION IS DOCUMENTED, NEVER A REASON TO ASK AGAIN (owner, 2026-12-20). Consent is
@@ -3351,7 +3356,7 @@ def note_cli_versions(cfg, names):
                         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}])[-CLI_HISTORY_MAX:]
                     changed.setdefault((rec.get("cli"), was, now), []).append(n)
             if dirty:
-                _write_json(CONSENT_PATH, data)
+                _write_consent(lock, data)
     except Exception as e:  # noqa: BLE001 -- a record that cannot be written must not stop a round
         print("consult: the tool versions could not be recorded (%s)" % e)
         return got

@@ -33,9 +33,9 @@ def test_an_answer_that_does_not_plainly_say_zero_is_not_counted(text):
 
 
 @pytest.mark.parametrize("text", [
-    "0 findings. a.py:3 is right.", "No issues found. I read scripts/consult.py:2489.",
-    "## Findings\n\nNone.\n\nI read a.py:3.", "Findings: **0**", "findings: 0",
-    "## Verification\n\nTOKEN\n\n- `a.py:3`\n3. A numbered source line.\n\n## Findings\n\nfindings: 0"])
+    "0 findings. a.py is right.", "No issues found. I read scripts/consult.py.",
+    "## Findings\n\nNone.\n\nI read a.py.", "Findings: **0**", "findings: 0",
+    "## Verification\n\nTOKEN\n\n- `a.py:3`\n3. `b.py` line 4:\n\n## Findings\n\nfindings: 0"])
 def test_a_plain_zero_is_zero(text):
     res = F.analyze(text)
     assert res["total"] == 0 and not res["unrecognised"], res
@@ -48,7 +48,7 @@ def test_a_plain_zero_is_zero(text):
     ("1. scripts/a.py:3 first\n\nFinding: scripts/b.py:4 second", 2),
     ("1. a.py:3 is wrong\nFinding: a.py:3 divides by two", 1),
     ("1. The guard\nFinding: a.py:3 divides by two", 1),
-    ("## Verification\n\n3. A source line.\n- a bullet\n\n## Findings\n\n1. a.py:3 is wrong", 1)])
+    ("## Verification\n\nT\n- a bullet\n\n## Findings\n\n1. a.py:3 is wrong", 1)])
 def test_every_worded_finding_is_counted_once(text, n):
     assert len(F.split_findings(text)) == n, F.split_findings(text)
 

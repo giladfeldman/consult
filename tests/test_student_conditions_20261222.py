@@ -122,8 +122,8 @@ def test_labels_compare_the_callers_model_id(cfg):
     current = C.seat_model(cfg["seats"]["free"])
     cfg["_caller"] = {"key": "unknown", "model": current}
     assert any(x.startswith("SAME-MODEL") for x in C.same_model_label(cfg, "unknown", ["free"]))
-    cfg["_caller"]["model"] = "opencode/other-3-free"
-    assert C.same_model_label(cfg, "unknown", ["free"]) == []
+    cfg["_caller"]["model"] = next(m for m in cfg["seats"]["free"]["free_models"] if m != current)
+    assert C.same_model_label(cfg, "unknown", ["free"]) == [], "another model consult lists"
     for vague in ("", "unknown", "my model"):
         cfg["_caller"]["model"] = vague
         assert "CALLER-UNKNOWN" in C.same_model_label(cfg, "unknown", ["free"])[0], vague

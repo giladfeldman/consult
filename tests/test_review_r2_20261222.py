@@ -25,7 +25,7 @@ MIMO, DEEPSEEK = "opencode/mimo-v2.6-flash-free", "opencode/deepseek-v4.1-flash-
     ("## Verification\n\nTOKEN\n\n## Claim 3\n\n1. HIGH a.py:3 is wrong\n\n## Other findings\n\nNone.", 1),
     ("## Verification\nT\n\n### 1. Lock not held\n\n### 2. A review's zero is miscounted\n", 2),
     ("## Findings\n\n1. a.py:3 is wrong\n\n```\n# verification\npython x.py\n```\n\n2. b.py:4 too\n\n## Review\nok", 2),
-    ("**Verification**\n\nT\n1. a source line\n\n**Findings**\n\n1. a.py:3 is wrong", 1)])
+    ("**Verification**\n\nT\n1. `a.py` line 9\n\n**Findings**\n\n1. a.py:3 is wrong", 1)])
 def test_no_finding_is_lost_with_the_verification_section(text, n):
     assert len(F.split_findings(text)) == n, F.split_findings(text)
 
