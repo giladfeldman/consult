@@ -23,8 +23,11 @@ student conditions).
 - **A finding that consult fails to count now shows.** Lines that cite a file line, carry a severity or
   start an item but are in none of the counted findings are reported in the summary ("N line(s) that
   look like part of a finding are not in the counted ones: read the answer") and listed in the
-  `findings.json` (`unplaced`). It changes no count and no label. On 84 past answers it spoke up on 29,
-  often for a closing remark, so a flag means "look", not "error".
+  `findings.json` (`unplaced`). It changes no count and no label. Measured: we replayed the
+  answers that had made earlier versions lose a finding (112 losses); 15 were already `NOT COUNTED`,
+  97 raise this flag, none is silent. It spoke up on 29 of 84 past answers; we have not sorted those
+  into false alarms and real ones, so read it as "look", not "error". A lost bullet with no file line,
+  severity, number or field label (`Why:`, `Check:` ...) still shows nothing.
 
 And smaller ones:
 
