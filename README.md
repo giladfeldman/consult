@@ -126,13 +126,13 @@ opinion is welcome, but it says so, and it is shown as one.
   least 40 characters, and says what would change its mind. Otherwise it is **OPINION** (declared
   or undeclared) or CHECK-PROPOSED, shown below the evidence-backed positions, and it **never
   counts** toward any outcome.
-- **consult can miss a finding in an unusual layout, and says when that may have happened.** When it
-  recognises no finding at all, the summary says `findings NOT COUNTED`. When lines that look like part
-  of a finding are in none of the counted ones, it says how many and lists them in `findings.json`
-  (`unplaced`). Measured for 1.2.1: of 112 findings that earlier versions had lost, none stays silent.
-  The flag came up on 44 of 93 past answers, not sorted into false alarms and real ones. A lost
-  bullet with no file line, severity, number or field label still shows nothing, so read the answers
-  themselves for anything that matters.
+- **consult can miss a finding in an unusual layout, and tells you when the numbers do not agree.**
+  Each model is asked to end with `findings: <how many it numbered>`; if consult counted a different
+  number, the summary says `COUNT MISMATCH`. If it recognised no finding at all, it says `findings NOT
+  COUNTED`. For an answer that gives no count, it reports lines that look like part of a finding and
+  were not counted (`unplaced` in `findings.json`). That last check is a net with holes: it came up on
+  52 of 94 past answers, not sorted into false alarms and real ones, and it cannot see a lost line with
+  no file line, severity, number or field label. Read the answers themselves for anything that matters.
 - Every `ROUND.json`, every `findings.json` and the first line of every report name the rule that
   labelled it (`Evidence policy evidence-v2 (always on)`), so an old round can be read correctly.
 

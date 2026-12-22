@@ -3470,7 +3470,7 @@ def _evidence_row(ev):
     """What ROUND.json keeps of one answer's findings file."""
     return {"counts": ev["counts"], "flags": ev["flags"], "total": ev["total"],
             "unrecognised": bool(ev.get("unrecognised")),
-            "unplaced": len(ev.get("unplaced") or []), "summary": F.summary_line(ev)}
+            "declared": ev.get("declared"), "unplaced": len(ev.get("unplaced") or []), "summary": F.summary_line(ev)}
 
 
 def _seat_stem(idx, seat_name):

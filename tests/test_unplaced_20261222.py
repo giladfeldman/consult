@@ -72,9 +72,9 @@ def test_the_flag_changes_no_count_and_is_in_the_summary():
     assert "1 line(s) that look like part of a finding are not in the counted ones" in F.summary_line(res)
 
 
-def test_a_zero_beside_a_severity_or_a_place_says_so():
+def test_a_declared_zero_with_a_cited_claim_is_a_plain_zero():
     res = F.analyze("findings: 0\n\nClaim 1 holds (a.py:3).")
-    assert res["total"] == 0 and "read the answer" in F.summary_line(res)
+    assert res["total"] == 0 and res["unplaced"] and "read the answer" not in F.summary_line(res), "it gave its count"
 
 
 # Seventh review, of this flag alone (round 2026-12-22-consult-v1.2.1-review/r8): each was silent.
@@ -137,3 +137,35 @@ def test_the_flag_is_quick_on_many_places():
 def test_evidence_and_fields_of_a_finding_are_not_another_finding():
     res = F.analyze(ONE + "\n\n`b.py:4`\n> if not ok:\n\n- Check: b.py:4 again\n\nWhy: c.py:9 calls it.")
     assert res["total"] == 1 and res["unplaced"] == []
+
+
+# Ninth review (r10): the answer's own count settles it, whatever the layout.
+@pytest.mark.parametrize("tail,n", [("findings: 2", 2), ("**Findings:** 2 (1 HIGH, 1 LOW)", 2), ("Total findings: 2.", 2), ("findings: 0", 0),
+                                    ("findings: 0 HIGH, 2 MED", None), ("> findings: 2", None), ("", None), (B + "\nx\n\nfindings: 2", 2)])
+def test_the_count_an_answer_gives(tail, n):
+    assert F.declared_count(ONE + "\n\n" + tail) == n
+
+
+@pytest.mark.parametrize("lost", ["The divisor can be zero, which is wrong.", "- the divisor can be zero", "**Unchecked divisor**\nIt can be zero."])
+def test_a_lost_finding_with_no_mark_at_all_shows_as_a_mismatch(lost):
+    res = F.analyze(ONE + "\n\n" + lost + "\n\nfindings: 2")
+    assert res["total"] == 1 and res["declared"] == 2 and C._evidence_row(res)["declared"] == 2
+    assert "COUNT MISMATCH: the answer says it has 2 finding(s)" in F.summary_line(res)
+
+
+def test_a_count_that_agrees_is_silent_and_one_that_was_not_counted_is_named():
+    ok = F.summary_line(F.analyze(ONE + "\n\n## Notes\n\nb.py:4 is fine.\n\nfindings: 1"))
+    assert "MISMATCH" not in ok and "read the answer" not in ok
+    assert "NOT COUNTED (the answer says it has 2)" in F.summary_line(F.analyze("The lock is lost.\n\nfindings: 2"))
+
+
+def test_every_seat_is_asked_for_its_count():
+    assert "findings: <how many you numbered>" in F.EVIDENCE_CLAUSE
+
+
+@pytest.mark.parametrize("rest", [
+    "Other problems:\n- b.py:4 divides by two\n- c.py:5 never closes the file", "## Other\n\n- scripts/b.py#L40 divides by zero.",
+    "## Other\n\n- b.py:L40 divides.", "## Minor\n\n- Minor: the docstring is stale.", "## Other\n\n**Blocker:** the lock is never released.",
+    "**Unchecked divisor (Medium)**\nb.py:4\nIt can be zero.", "- [Low] The error message has a typo."])
+def test_more_ordinary_layouts_are_seen(rest):
+    assert F.analyze(ONE + "\n\n" + rest)["unplaced"]

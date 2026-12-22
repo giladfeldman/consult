@@ -20,14 +20,14 @@ student conditions).
   "0 finding(s)". Zero is now reported only for the line `findings: 0`, or for a plain
   "No issues found." in an answer that cites no line of a file. Anything else says
   `findings NOT COUNTED`: read the answer.
-- **A finding that consult fails to count now shows.** Lines that cite a file line, carry a severity or
-  start an item but are in none of the counted findings are reported in the summary ("N line(s) that
-  look like part of a finding are not in the counted ones: read the answer") and listed in the
-  `findings.json` (`unplaced`). It changes no count and no label. Measured: we replayed the
-  answers that had made earlier versions lose a finding (112 losses); 15 were already `NOT COUNTED`,
-  97 raise this flag, none is silent. It spoke up on 44 of 93 past answers; we have not sorted those
-  into false alarms and real ones, so read it as "look", not "error". A lost bullet with no file line,
-  severity, number or field label (`Why:`, `Check:` ...) still shows nothing.
+- **A finding that consult fails to count now shows.** Every model is asked to end its answer with
+  `findings: <how many it numbered>`. When that differs from what consult counted, the summary says
+  `COUNT MISMATCH` and tells you to read the answer. For an answer that gives no count, consult looks for
+  lines that cite a file line, carry a severity or start an item but are in none of the counted findings;
+  it reports how many and lists them in `findings.json` (`unplaced`). Neither changes a count or a label.
+  The second check is the weaker one: replayed on 112 losses that review examples had caused in earlier
+  versions, none was silent, but it also came up on 52 of 94 past answers (not sorted into false alarms
+  and real ones), and it cannot see a lost line that has none of those marks.
 
 And smaller ones:
 

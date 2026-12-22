@@ -167,7 +167,8 @@ EVIDENCE_CLAUSE = (
     "Add `Why:` your reasoning and `Wrong if:` what would show the finding is wrong. When you "
     "have no evidence, say so: `No evidence available: <why>`; the finding is then flagged "
     "OPINION (declared). A finding with neither is flagged OPINION (undeclared). Findings are "
-    "never dropped, only labelled. \"findings: 0\" is a fine answer.\n")
+    "never dropped, only labelled. End the answer with one line, `findings: <how many you "
+    "numbered>`, so a finding the script fails to count shows; `findings: 0` is a fine answer.\n")
 
 
 def ensure_evidence_clause(brief_path):
@@ -413,10 +414,10 @@ def split_findings(text, planted=()):
 # `Finding:` with a sentence after it, whatever its first word, and a numbered one behind a bullet.
 FINDING_SAID = re.compile(r"^\W*(?:finding|issue)[*_]*[ \t]*(?:#?\d|:(?:[*_ \t]*\S+){4})", re.I)
 # `Makefile:12` has no extension, so nothing else here takes it for a place.
-ANY_PLACE = re.compile(r"(?<![\w:/])[A-Za-z_][\w./\\-]{0,200}:\d{1,6}\b")
+ANY_PLACE = re.compile(r"(?<![\w:/])[A-Za-z_][\w./\\-]{0,200}(?::|:L|#L)\d{1,6}\b")
 # A severity in any spelling where one is a label: `[Low]`, `(medium)`, `| high |`, `Low severity`.
-ANY_SEVERITY = re.compile(r"[(\[|][*_` \t]*(?:critical|high|medium|med|low)[*_` \t]*[)\]|:]|"
-                          r"\b(?:critical|high|medium|low)[- ]severity\b", re.I)
+ANY_SEVERITY = re.compile(r"[(\[|][*_` \t]*(?:critical|high|medium|med|low|major|minor|blocker)[*_` \t]*[)\]|:]|"
+                          r"\b(?:critical|high|medium|low)[- ]severity\b|^[-*_#> \t]*(?:major|minor|blocker)[*_]*:", re.I)
 MAX_CLAIM_LINE = 5000
 MAX_SEEN = 300
 
@@ -428,6 +429,18 @@ def _claims(ln):
     return bool(FILE_LINE.search(ln) or A_PLACE.search(ln) or ANY_PLACE.search(ln) or SEVERITY_LINE.search(ln)
                 or FINDING_SIGN.search(ln) or ANY_SEVERITY.search(ln) or _is_numbered(ln) or FINDING_SAID.match(ln)
                 or _is_field(ln))
+
+
+# `findings: 3` alone on a line, with an optional remark: the count the clause asks each seat for.
+DECLARED = re.compile(r"^" + _MARK + r"(?:total[ \t]+)?findings[*_`]*[ \t]*:[*_` \t]*(\d{1,3})[*_`]*[. \t]*"
+                      r"(?:\([^()\n]*\)[*_`. \t]*|[-\u2013\u2014]+[ \t][^\n]*)?$", re.I)
+
+
+def declared_count(text):
+    """How many findings the answer itself says it has: its last such line outside a `> ` quote, or
+    None. Fences are not trusted, since one left open would hide the last line."""
+    found = [m for m in map(DECLARED.match, _lines(text)) if m]
+    return int(found[-1].group(1)) if found else None
 
 
 def _is_field(ln):
@@ -446,7 +459,8 @@ def _merged(block):
         if len(ln) > MAX_CLAIM_LINE:
             continue
         m, indent = ITEM_NUM.match(ln), len(ln) - len(ln.lstrip())
-        here, start = _places(ln), indent <= left and not lines[i - 1].strip()
+        here, start = _places(ln), indent <= left and (
+            not lines[i - 1].strip() or re.match(r"[-*][ \t]", ln))
         # Past MAX_SEEN places in one finding, a new one says nothing any more.
         new = here and len(seen) < MAX_SEEN and not any(_same_place(x, y) for x in here for y in seen)
         grade = re.match(r"^\W*severity\b", ln, re.I)
@@ -458,7 +472,7 @@ def _merged(block):
                 or grade and (graded or above) and indent <= left
                 or m and m.group(1) and int(m.group(1)) == after and indent <= left
                 or _is_numbered(ln) and (here or FINDING_SIGN.search(ln) or _A_SEVERITY.search(ln))
-                or opens
+                or opens or start and re.match(r"[-*#]|__", ln.lstrip()) and not grade and ANY_SEVERITY.search(ln)
                 or ln.lstrip().startswith("|") and (new or ANY_SEVERITY.search(ln))
                 or re.match(r"^\W*(?:finding|issue)[*_]*[ \t]*:", ln, re.I) and indent <= left and (
                     start or ITEM_ONE.match(lines[0]))):
@@ -896,14 +910,17 @@ def analyze(text, repo=None, named=(), planted=()):
     unrecognised = bool(not out and (text or "").strip() and not says_zero(text, planted))
     return {"policy": dict(EVIDENCE_POLICY), "findings": out, "counts": counts,
             "flags": flagged, "total": len(out), "unrecognised": unrecognised,
+            "declared": declared_count(text),
             "unplaced": [ln[:200] for ln in unplaced(text, blocks, planted)]}
 
 
 def summary_line(res):
+    declared = res.get("declared")
     if res.get("unrecognised"):
-        return ("findings NOT COUNTED: the answer has no finding in a layout consult recognises "
+        return ("findings NOT COUNTED%s: the answer has no finding in a layout consult recognises "
                 "(numbered items) and does not plainly say there are none, so nothing was "
-                "labelled; this is not \"0 findings\": read the answer")
+                "labelled; this is not \"0 findings\": read the answer"
+                % (" (the answer says it has %d)" % declared if declared else ""))
     c = res["counts"]
     line = ("%d finding(s): %d QUOTE-VERIFIED, %d SEARCH-VERIFIED (absence confirmed by search), "
             "%d CHECK-PROPOSED (not run), %d OPINION (declared), %d OPINION (undeclared: format "
@@ -914,7 +931,11 @@ def summary_line(res):
     if res["flags"].get("search_found_hits"):
         line += "; %d whose search found the text it said was missing" % \
             res["flags"]["search_found_hits"]
-    if res.get("unplaced"):
+    # The answer's own count settles it in any layout; the search for stray lines is for an answer
+    # that gives none.
+    if declared is not None and declared != res["total"]:
+        line += ("; COUNT MISMATCH: the answer says it has %d finding(s): read the answer" % declared)
+    elif declared is None and res.get("unplaced"):
         line += ("; %d line(s) that look like part of a finding are not in the counted ones: read the "
                  "answer" % len(res["unplaced"]))
     return line
