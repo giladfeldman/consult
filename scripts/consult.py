@@ -304,6 +304,29 @@ class _FileLock(object):
         return False
 
 
+class ConsentFileBusy(Exception):
+    """The consent file could not be locked, so what the user agreed to was not recorded."""
+
+
+class _ConsentLock(_FileLock):
+    """The lock for the consent file. `held` says whether it was really taken: a consent record is
+    never written without it (review 2026-12-22), unlike the health ledger, which is advisory."""
+
+    def __init__(self, path, timeout=30.0, stale=60.0):
+        super().__init__(path, timeout, stale)
+
+    def __enter__(self):
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        except OSError:
+            pass
+        return super().__enter__()
+
+    @property
+    def held(self):
+        return self.fd is not None
+
+
 def record_health(seat_name, verdict, seconds, note="", chars=0):
     # Seats run in parallel and this is a read-modify-write of one file. Without the locks two
     # seats finishing together lose one of the two rows -- a seat that ran would be absent
@@ -2132,8 +2155,9 @@ def run_seat(cfg, name, brief_path, nonce, repo=None, allow_resume=True, brief_d
     nonce = seat_nonce(round_key, name if attempt == 1 else "attempt:%d:%s" % (attempt, name))
     work = brief_dir or _mkdtemp("consult-brief-%s-" % name)
     planted = plant_nonce(brief_path, nonce, work, challenge=challenge)
-    if repo and seat.get("cwd") == "scratch":
-        name_project_folder(planted, repo)
+    if seat.get("cwd") == "scratch":
+        # Without --repo the project is the folder consult was started in, as for every other seat.
+        name_project_folder(planted, repo or os.getcwd())
     prompt = pointer_prompt(planted)
     with io.open(planted, encoding="utf-8", errors="replace") as fh:
         brief_text = fh.read()
@@ -2494,15 +2518,20 @@ def avoid_caller_model(cfg, caller_model):
     mine = model_id_key(caller_model)
     if not mine:
         return
-    for seat in (cfg.get("seats") or {}).values():
+    for name, seat in (cfg.get("seats") or {}).items():
         models = seat.get("free_models") if isinstance(seat, dict) else None
         current = seat_model(seat) if models else ""
         if not models or model_id_key(current) != mine:
             continue
-        other = next((m for m in models if model_id_key(m) != mine), None)
-        if other:
+        was = {key: list(seat.get(key) or []) for key in ("argv", "probe_argv")}
+        for other in (m for m in models if model_id_key(m) != mine):
             for key in ("argv", "probe_argv"):
-                seat[key] = [other if tok == current else tok for tok in (seat.get(key) or [])]
+                seat[key] = [other if tok == current else tok for tok in was[key]]
+            # The config was checked against `forbidden` with the first model; so is this one.
+            if not forbidden_seat_reason(cfg, name):
+                break
+        else:
+            seat.update(was)        # no other model is allowed: labelled SAME-MODEL
 
 
 def same_model_label(cfg, caller, seat_names):
@@ -3171,7 +3200,7 @@ def consented(cfg, seat_name, env=None):
         seat = (cfg.get("seats") or {}).get(seat_name)
         if "error" in _effective_destination(seat or {}, cfg, env):
             return False
-        with _FileLock(CONSENT_PATH):
+        with _ConsentLock(CONSENT_PATH) as lock:
             data = _load_consent()
             appr = data.setdefault("approved", {})
             if not isinstance(appr.get(seat_name), dict):
@@ -3180,7 +3209,8 @@ def consented(cfg, seat_name, env=None):
                                    "fingerprint": consent_fingerprint(seat, cfg, env),
                                    "pinned": "preapproved",
                                    "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-                _write_json(CONSENT_PATH, data)
+                if lock.held:       # else it is pinned on the next use
+                    _write_json(CONSENT_PATH, data)
             rec = appr[seat_name]
     if not isinstance(rec, dict):
         return False
@@ -3192,7 +3222,10 @@ def consented(cfg, seat_name, env=None):
 
 
 def record_consent(cfg, seat_names):
-    with _FileLock(CONSENT_PATH):
+    with _ConsentLock(CONSENT_PATH) as lock:
+        if not lock.held:
+            raise ConsentFileBusy("the consent file %s is in use by another consult run or cannot "
+                                  "be written, so nothing was recorded" % CONSENT_PATH)
         data = _load_consent()
         appr = data.setdefault("approved", {})
         for n in seat_names:
@@ -3238,12 +3271,18 @@ def note_cli_versions(cfg, names):
     got = {n: cli_version(cfg, n) for n in names}
     changed = {}
     try:
-        with _FileLock(CONSENT_PATH):
+        with _ConsentLock(CONSENT_PATH, timeout=5.0) as lock:
+            if not lock.held:
+                return got          # noted on the next run; the seat rows still carry it
             data = _load_consent()
             dirty = False
             for n, now in got.items():
                 rec = (data.get("approved") or {}).get(n)
                 if not now or not isinstance(rec, dict) or rec.get("cli_version") == now:
+                    continue
+                # THE RECORD FOR THIS DESTINATION, not one another run put there meanwhile for the
+                # same seat name (review 2026-12-22: one tool's version landed in another's record).
+                if rec.get("fingerprint") != consent_fingerprint(cfg["seats"].get(n), cfg):
                     continue
                 was = rec.get("cli_version")
                 rec["cli_version"], dirty = now, True
@@ -3449,8 +3488,8 @@ def write_probe_refusals(out_dir, probes):
     """
     names = []
     for p in probes or []:
-        if p.get("ok") or not p.get("seat"):
-            continue    # OK probes, and the NO_LIVE_SEAT / UNKNOWN_SEAT summary rows
+        if p.get("ok") or not p.get("seat") or p.get("verdict") == "SKIPPED_EFFORT":
+            continue    # OK probes, the summary rows, and a substitute that was never probed
         names.append(p["seat"])
         with io.open(os.path.join(out_dir, "probe-%s.REFUSAL.txt" % p["seat"]), "w",
                      encoding="utf-8", newline="") as fh:
@@ -3728,7 +3767,19 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         # answered for sonnet, named opus and so barred it from standing in for sonnet. With
         # no explicit request the default roster is the request, made explicit so a dropped
         # answer from outside it is really asked again, as the message says.
+        # AN ANSWER FROM ANOTHER MODEL IS NOT THIS SEAT'S ANSWER: the free seat's model depends on
+        # the caller, which the binding does not hold (review 2026-12-22).
+        _moved = [n for n, r in done.items() if r.get("verdict") == "OK" and n not in _gone
+                  and r.get("model") and n in cfg["seats"]
+                  and r["model"] != seat_model(cfg["seats"][n])]
         _gone_for = []
+        for seat_ in _moved:
+            _for = done[seat_].get("substituted_for") or seat_
+            print("consult: --resume: %s answered as model %s and now runs %s -- %s is asked again"
+                  % (seat_, done[seat_]["model"], seat_model(cfg["seats"][seat_]), _for))
+            done.pop(seat_)
+            if _for not in _gone_for:
+                _gone_for.append(_for)
         for n in _gone:
             _for = done[n].get("substituted_for") or n
             print("consult: --resume: %s's answer file %s is missing or changed -- %s is asked "
@@ -3954,7 +4005,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                              and _inside(p_, repo)})
         for _e in roster:
             _got = {c["file"] for c in (challenges.get(_e["seat"]) or [])}
-            _miss = [f_ for f_ in _named_rel if f_ not in _got]
+            _miss = [f_ for f_ in named_not_checked(named_paths, repo, challenges.get(_e["seat"]))
+                     if f_ in _named_rel]
             if _got and _miss:
                 print("consult: WARNING %s gets no quote from %s -- reading %s is not checked"
                       % (_e["seat"], ", ".join(_miss), "it" if len(_miss) == 1 else "them"))
@@ -4080,7 +4132,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                                     "display": entry["display"], "verdict": V.CRASHED,
                                     "reason": _raised_reason(e), "text": "",
                                     "chars": 0, "seconds": 0.0, "rc": None,
-                                    "raw_stdout": "", "stderr": repr(e)}
+                                    "raw_stdout": "", "stderr": repr(e),
+                                    "cli_version": _versions.get(entry["seat"])}
 
             threads = [threading.Thread(target=_work, args=(i, e), daemon=True)
                        for i, e in enumerate(roster)]
@@ -4134,7 +4187,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                                   "display": entry["display"], "verdict": V.CRASHED,
                                   "reason": _raised_reason(e), "text": "",
                                   "chars": 0, "seconds": 0.0, "rc": None,
-                                  "raw_stdout": "", "stderr": repr(e)}
+                                  "raw_stdout": "", "stderr": repr(e),
+                                  "cli_version": _versions.get(entry["seat"])}
                     write_seat_result(out_dir, i + 1, results[i], stage=_stage)
                     checkpoint_seat(out_dir, i + 1, results[i], stage=_stage)
                 finally:
@@ -4428,8 +4482,16 @@ def _print_consent_needed(cfg, names, out_dir, extra_dirs=()):
     print("consult: STOP AND ASK THE USER. Only the user can agree; a request for a second "
           "opinion is not consent. If you cannot ask in this run, end it here and show the user "
           "the text above.")
-    print("consult: only after the user says yes, re-run with %s (or --yes for every seat on "
-          "this roster)." % " ".join("--allow-seat %s" % n for n in names))
+    print("consult: only after the user says yes, re-run with %s." % " ".join(
+        "--allow-seat %s" % n for n in names))
+    # --yes also approves the seats a round falls back to; a yes to the seats above is not that.
+    subs = []
+    for n in names:
+        subs += [s for s in ladder(cfg, n)[0] if s in cfg["seats"] and s not in subs
+                 and s not in names and not consented(cfg, s)]
+    if subs:
+        print("consult: --yes would also approve the substitutes a round may fall back to (%s): "
+              "use it only if the user agreed to those too." % ", ".join(subs))
 
 
 # --------------------------------------------------------------------------------- debate
@@ -4676,6 +4738,14 @@ def _effort_gate(cfg, names, spec):
 
 
 def main(argv=None):
+    try:
+        return _main(argv)
+    except ConsentFileBusy as e:
+        print("consult: NOT STARTED -- %s. No brief was sent; run it again." % e)
+        return 3
+
+
+def _main(argv=None):
     ap = argparse.ArgumentParser(prog="consult")
     ap.add_argument("--version", action="version", version="consult %s" % __version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -4704,12 +4774,14 @@ def main(argv=None):
     caller_args(p)
     consent_args(p)
     p = sub.add_parser("probe"); p.add_argument("--seats")
+    caller_args(p)
     consent_args(p)
     p = sub.add_parser("run")
     p.add_argument("--seat", required=True); p.add_argument("--brief", required=True)
     p.add_argument("--effort", help=EFFORT_HELP)
     p.add_argument("--out-dir", required=True); p.add_argument("--repo")
     p.add_argument("--nonce")
+    caller_args(p)
     # Removed in 1.2 (the evidence rule is always on). Still parsed, so that passing it is
     # refused with the reason instead of failing as an unknown option or being ignored.
     p.add_argument("--no-evidence-clause", action="store_true", help=argparse.SUPPRESS)
@@ -4861,9 +4933,9 @@ def main(argv=None):
         # THE SAME PROOF OF READING AS A ROUND (round 8): without a planted quote, an answer
         # with the token and no sign of the code passed as OK.
         challenge = []
+        with io.open(safe_brief, encoding="utf-8", errors="replace") as _bf:
+            _btext = _bf.read()     # also without --repo: the exit-6 check below reads it
         if a.repo:
-            with io.open(safe_brief, encoding="utf-8", errors="replace") as _bf:
-                _btext = _bf.read()
             challenge = build_challenge(a.repo, seat_nonce(nonce, "challenge:" + key),
                                         count=challenge_count(brief_named_paths(_btext, a.repo), a.repo),
                                         named=brief_named_paths(_btext, a.repo),
@@ -4898,6 +4970,8 @@ def main(argv=None):
               % ("OK " if r["verdict"] == V.OK else "x  ", key, r["verdict"],
                  r["seconds"], r.get("chars", 0), out))
         print("   ran: %s" % ran_line(r))
+        for lab in same_model_label(cfg, caller, [key]):
+            print("   ! %s" % lab)
         if r.get("challenge_coverage") == "insufficient":
             print("   WARNING insufficient challenge coverage: one planted quote")
         if r["verdict"] != V.OK:

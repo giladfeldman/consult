@@ -90,6 +90,9 @@ suite on disk is listed here (a test checks that the list is complete):
   never "0 findings"; mutations FL1-FL3
 - `test_small_debts_20261222.py` - tool versions kept beside the consent, a substitute without the
   stated effort skipped by name, identical named files, `install.ps1`'s home; mutations SD1-SD8
+- `test_review_r1_20261222.py` - fixes from the cross-model review of 1.2.1: only a plainly said zero
+  is zero, no switch to a forbidden model, a resume after the seat's model changed, the consent file
+  written only under its lock, what `--yes` would add; mutations RW1-RW16
 - `test_drift_forbidden_20261219.py` - `model_drift --probe-next` never contacts a seat a
   `forbidden` rule names
 - `test_model_drift_skip_20261219.py` - `model_drift --scan` honours the configured skip list (a
@@ -154,5 +157,5 @@ suite on disk is listed here (a test checks that the list is complete):
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 399 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 415 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.

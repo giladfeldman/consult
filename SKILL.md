@@ -23,7 +23,8 @@ and, when you pass `--repo`, quoted lines from the files under review that it co
 What leaves the computer: the brief, and the content of any file a seat opens, go to that seat's
 provider under the user's own login with that tool. The first time a seat would receive a brief,
 consult stops and prints exactly that (exit 5). **Show the user the printed text and ask; only
-re-run with `--allow-seat <name>` (or `--yes`) after the user agrees.** Consent is remembered per seat.
+re-run with `--allow-seat <name>` after the user agrees** (`--yes` also approves every substitute:
+only when the user agreed to those too). Consent is remembered per seat.
 
 ## Rules that always hold
 

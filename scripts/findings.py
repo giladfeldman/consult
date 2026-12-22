@@ -30,11 +30,24 @@ import debate as D
 # `1.`, `1)`, `### 1.`, and the same inside bold or after the word: `**1. ...**`, `**1.** ...`,
 # `Finding 1: ...` (a free model wrote its two findings in bold and they counted as 0, 2026-12-22).
 ITEM_NUM = re.compile(r"^\s{0,3}(?:#{1,6}\s+)?[*_]{0,3}(?:(\d{1,3})[.)]|"
-                      r"(?:finding|issue)\s+#?(\d{1,3})[*_]{0,3}\s*(?:[.):]|[-\u2013\u2014]))"
+                      r"(?:finding|issue)\s+#?(\d{1,3})[*_]{0,3}\s*"
+                      r"(?:\([^()\n]{1,40}\)|\[[^\[\]\n]{1,40}\])?[*_]{0,3}\s*(?:[.):]|[-\u2013\u2014]))"
                       r"[*_]{0,3}\s+(.*)$", re.I)
 ITEM_ONE = re.compile(r"^\s{0,3}(?:#{1,6}\s+)?[*_]{0,3}(?:finding|issue)[*_]{0,3}\s*:[*_]{0,3}"
-                      r"\s+(?![*_`]*(?:none|no|0)\b)\S", re.I)
-SAYS_NONE = re.compile(r"\bfindings?[*_`]*\s*:[*_`]*\s*(?:0|none)\b|\bno findings\b", re.I)
+                      r"\s+(?![*_`]*(?:(?:none|zero|0)[*_`]*\s*(?:$|[.;,(])|"
+                      r"no\s+(?:findings?|issues?|defects?|problems?)\b))\S", re.I)
+# A PLAIN ZERO, and nothing less: "findings: 0", "No findings.", "0 issues found". "No findings of
+# HIGH severity" and "Findings: 0 HIGH, 2 MED" are not one (review 2026-12-22: both hid findings).
+_END = r"(?=[*_`]*[ \t]*(?:$|[.;,!)]))"
+SAYS_NONE = re.compile(
+    r"\b(?:findings?|issues?)[*_`]*[ \t]*:[*_`]*[ \t]*[*_`]*(?:0|none|zero)\b" + _END +
+    r"|\b(?:no|0|zero)[*_`]*[ \t]+(?:findings?|issues?|defects?|problems?)"
+    r"(?:[ \t]+(?:were[ \t]+)?(?:found|to report|at all))?\b" + _END +
+    r"|^\s{0,3}#{1,6}[^\n]*\bfindings?\b[^\n]*\n\s*[*_`]*(?:none|zero|0)\b" + _END, re.I | re.M)
+# A line that opens with a severity is a finding in some layout, whatever else the answer says.
+SEVERITY_LINE = re.compile(r"^[ \t]*[-*_#>\[( \t]*(?:CRITICAL|HIGH|MEDIUM|MED|LOW)\b", re.M)
+VERIFICATION = re.compile(r"^\s{0,3}#{1,6}\s+[*_]*verification\b", re.I)
+FINDINGS_HEAD = re.compile(r"^\s{0,3}#{1,6}\s.*\b(?:findings?|issues?|review)\b", re.I)
 ITEM_BUL = re.compile(r"^[-*]\s+(.*)$")
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s")
 FILE_LINE = re.compile(r"([A-Za-z0-9_.][A-Za-z0-9_./\\-]*\.[A-Za-z0-9]{1,8}):(\d{1,6})"
@@ -142,17 +155,37 @@ def _fenced(lines):
     return out
 
 
+def without_verification(lines):
+    """The answer minus its `## Verification` section: the lines a seat copies there (a numbered
+    line, a bullet) are the proof of reading, never findings. The section ends at a heading that
+    names findings, else at the next heading; with neither, nothing is cut."""
+    for i, ln in enumerate(lines):
+        if VERIFICATION.match(ln):
+            for pattern in (FINDINGS_HEAD, HEADING):
+                for j in range(i + 1, len(lines)):
+                    if pattern.match(lines[j]):
+                        return lines[:i] + lines[j:]
+            break
+    return lines
+
+
 def split_findings(text):
     """Numbered items (`1.`, `1)`, `### 1.`, bold or not, `Finding 1:`) outside fences are
-    findings; with none, `Finding:` lines are; with none of those, top-level bullets are. A bullet that only carries a label (`- Why:`, `- Check:` ...) continues the
-    finding above it. Nothing inside a fence starts or ends a finding."""
-    fl = _fenced((text or "").splitlines())
+    findings; with none, `Finding:` lines are; with none of those, top-level bullets are. Among
+    numbered items a `Finding:` line starts its own finding when it cites a place the item above
+    does not. A bullet that only carries a label (`- Why:`, `- Check:` ...) continues the finding
+    above it. Nothing inside a fence, or in the Verification section, starts a finding."""
+    fl = _fenced(without_verification((text or "").splitlines()))
     numbered = any(ITEM_NUM.match(ln) for ln, inf in fl if not inf)
     worded = not numbered and any(ITEM_ONE.match(ln) for ln, inf in fl if not inf)
 
     def starts_item(ln):
         if numbered:
-            return bool(ITEM_NUM.match(ln))
+            if ITEM_ONE.match(ln) and cur is not None:
+                here = {m.group(0) for m in FILE_LINE.finditer(ln)}
+                return bool(here) and FILE_LINE.search("\n".join(cur)) is not None and not (
+                    here & {m.group(0) for m in FILE_LINE.finditer("\n".join(cur))})
+            return bool(ITEM_NUM.match(ln) or ITEM_ONE.match(ln))
         if worded:
             return bool(ITEM_ONE.match(ln))
         return bool(ITEM_BUL.match(ln)) and not LABEL_BULLET.match(ln)
@@ -512,19 +545,21 @@ def analyze(text, repo=None, named=()):
                for k in ("struck_quote", "search_found_hits", "search_struck",
                          "quote_far_from_cited_line", "no_reasoning", "no_falsifier",
                          "format_gap")}
-    # ZERO RECOGNISED IS NOT ZERO FOUND: an answer that cites file lines in a layout the splitter
-    # does not know must never be summed up as "0 findings".
-    unrecognised = bool(not out and FILE_LINE.search(text or "")
-                        and not SAYS_NONE.search(text or ""))
+    # ZERO RECOGNISED IS NOT ZERO FOUND: "0 findings" is said only when the answer says so itself,
+    # outside fences and the Verification section, and no line opens with a severity.
+    said = "\n".join(ln for ln, inf in _fenced(without_verification((text or "").splitlines()))
+                     if not inf)
+    unrecognised = bool(not out and said.strip()
+                        and (not SAYS_NONE.search(said) or SEVERITY_LINE.search(said)))
     return {"policy": dict(EVIDENCE_POLICY), "findings": out, "counts": counts,
             "flags": flagged, "total": len(out), "unrecognised": unrecognised}
 
 
 def summary_line(res):
     if res.get("unrecognised"):
-        return ("findings NOT COUNTED: the answer cites file lines but none is in a layout consult "
-                "recognises (numbered items), so nothing was labelled; this is not \"0 findings\": "
-                "read the answer")
+        return ("findings NOT COUNTED: the answer has no finding in a layout consult recognises "
+                "(numbered items) and does not plainly say there are none, so nothing was "
+                "labelled; this is not \"0 findings\": read the answer")
     c = res["counts"]
     line = ("%d finding(s): %d QUOTE-VERIFIED, %d SEARCH-VERIFIED (absence confirmed by search), "
             "%d CHECK-PROPOSED (not run), %d OPINION (declared), %d OPINION (undeclared: format "

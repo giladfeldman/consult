@@ -87,7 +87,7 @@ Exit codes: 0 complete, 2 incomplete (fewer providers than asked), 3 preconditio
 no effort level stated), 4 login needed, 5 consent needed, 6 complete but a file the brief names got
 no planted line, so reading it is unproven (`named_not_checked` in ROUND.json; answers kept).
 Lines are planted only from files inside `--repo`, so a named file outside it (or any named file
-when there is no `--repo`) always counts; and it is judged on the lines each answer was actually
+when there is no `--repo`) counts, unless it is byte for byte the same as a checked one; and it is judged on the lines each answer was actually
 graded against (a retry draws new ones). A precondition failure prints `ROUND NOT STARTED`; it is never a model or
 quota problem.
 
