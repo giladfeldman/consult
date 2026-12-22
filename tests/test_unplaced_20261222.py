@@ -109,4 +109,31 @@ def test_the_flag_is_quick_on_a_long_line(unit):
 
 def test_a_quoted_sample_with_its_own_fence_is_no_finding():
     res = F.analyze(ONE + "\n````\n```\n2. HIGH b.py:4 is a sample\n```\n````\n\nEnd.")
+    assert res["total"] == 1
+
+
+# Eighth review (r9): a stray fence before a closed one, tables, a severity in small letters.
+B = "`" * 3
+
+
+@pytest.mark.parametrize("rest", [
+    B + "\npytest\n\n2. HIGH b.py:4 divides by zero.\nCheck:\n" + B + "\npytest\n" + B,
+    B + "python\nlock.release()\n\n2. b.py:4 divides by zero.\n" + B + "python\ny = 1 / n\n" + B,
+    "````\npytest\n" + B + "\n\n2. HIGH b.py:4 divides by zero.",
+    "| Severity | Place | Problem |\n|---|---|---|\n| HIGH | b.py:4 | divides |", "| Low | the text is stale |",
+    "File: b.py:4\nSeverity: HIGH\nProblem: divides by zero", "## Minor\n\n- [Low] The message has a typo.",
+    "## Minor\n\n- The lock is never released (medium).", "## Minor\n\n**Low severity:** the docstring is stale."])
+def test_no_fence_table_or_small_letter_hides_a_finding(rest):
+    res = F.analyze(ONE + "\n\n" + rest)
+    assert res["unplaced"] or res["total"] > 1, res
+
+
+def test_the_flag_is_quick_on_many_places():
+    t = time.time()
+    F.analyze("1. a.py:1 x\n" + "\n".join("b.py:%d" % i for i in range(2, 40002)))
+    assert time.time() - t < 20
+
+
+def test_evidence_and_fields_of_a_finding_are_not_another_finding():
+    res = F.analyze(ONE + "\n\n`b.py:4`\n> if not ok:\n\n- Check: b.py:4 again\n\nWhy: c.py:9 calls it.")
     assert res["total"] == 1 and res["unplaced"] == []

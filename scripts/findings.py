@@ -414,7 +414,11 @@ def split_findings(text, planted=()):
 FINDING_SAID = re.compile(r"^\W*(?:finding|issue)[*_]*[ \t]*(?:#?\d|:(?:[*_ \t]*\S+){4})", re.I)
 # `Makefile:12` has no extension, so nothing else here takes it for a place.
 ANY_PLACE = re.compile(r"(?<![\w:/])[A-Za-z_][\w./\\-]{0,200}:\d{1,6}\b")
+# A severity in any spelling where one is a label: `[Low]`, `(medium)`, `| high |`, `Low severity`.
+ANY_SEVERITY = re.compile(r"[(\[|][*_` \t]*(?:critical|high|medium|med|low)[*_` \t]*[)\]|:]|"
+                          r"\b(?:critical|high|medium|low)[- ]severity\b", re.I)
 MAX_CLAIM_LINE = 5000
+MAX_SEEN = 300
 
 
 def _claims(ln):
@@ -422,35 +426,45 @@ def _claims(ln):
     if len(ln) > MAX_CLAIM_LINE:
         return True
     return bool(FILE_LINE.search(ln) or A_PLACE.search(ln) or ANY_PLACE.search(ln) or SEVERITY_LINE.search(ln)
-                or FINDING_SIGN.search(ln) or _is_numbered(ln) or FINDING_SAID.match(ln)
-                or WHY.match(ln) or FALS.match(ln) or REPRO.match(ln) or SEARCHED.match(ln)
-                or NO_EVIDENCE.match(ln))
+                or FINDING_SIGN.search(ln) or ANY_SEVERITY.search(ln) or _is_numbered(ln) or FINDING_SAID.match(ln)
+                or _is_field(ln))
+
+
+def _is_field(ln):
+    return bool(WHY.match(ln) or FALS.match(ln) or REPRO.match(ln) or SEARCHED.match(ln) or NO_EVIDENCE.match(ln))
 
 
 def _merged(block):
-    """Lines inside one counted finding that look like the start of another."""
+    """Lines inside one counted finding that look like the start of another. Code fences are not
+    trusted: one that was never closed makes the next finding look like code."""
     lines, out = block.splitlines(), []
-    at = _never_closed(lines)
-    if at is not None:
-        lines[at] = ""              # a fence that never closes hides nothing here
     head = ITEM_NUM.match(lines[0])
     after = int(head.group(1)) + 1 if head and head.group(1) else None
     left = len(lines[0]) - len(lines[0].lstrip())
-    seen = _places(lines[0])
-    for i, (ln, inf) in enumerate(_fenced(lines)[1:], 1):
-        if inf or len(ln) > MAX_CLAIM_LINE:
+    seen, graded, above = _places(lines[0]), bool(_A_SEVERITY.search(lines[0])), False
+    for i, ln in enumerate(lines[1:], 1):
+        if len(ln) > MAX_CLAIM_LINE:
             continue
         m, indent = ITEM_NUM.match(ln), len(ln) - len(ln.lstrip())
         here, start = _places(ln), indent <= left and not lines[i - 1].strip()
-        new = here and not any(_same_place(x, y) for x in here for y in seen)
-        if (SEVERITY_LINE.search(ln) and not re.match(r"^\W*severity\b", ln, re.I)
+        # Past MAX_SEEN places in one finding, a new one says nothing any more.
+        new = here and len(seen) < MAX_SEEN and not any(_same_place(x, y) for x in here for y in seen)
+        grade = re.match(r"^\W*severity\b", ln, re.I)
+        # Only a line that opens with the new place, or a bullet, a heading or bold text about one:
+        # a bare place is where the evidence stands, and `Check: b.py:4 ...` is a field.
+        opens = new and start and not _names_a_line(ln, 0) and not _is_field(ln) and (
+            re.match(r"[-*#]|__", ln.lstrip()) or FILE_LINE.match(ln.lstrip(" `(")))
+        if (SEVERITY_LINE.search(ln) and not grade
+                or grade and (graded or above) and indent <= left
                 or m and m.group(1) and int(m.group(1)) == after and indent <= left
                 or _is_numbered(ln) and (here or FINDING_SIGN.search(ln) or _A_SEVERITY.search(ln))
-                or new and start and re.match(r"[-*#]|__", ln.lstrip())
+                or opens
+                or ln.lstrip().startswith("|") and (new or ANY_SEVERITY.search(ln))
                 or re.match(r"^\W*(?:finding|issue)[*_]*[ \t]*:", ln, re.I) and indent <= left and (
                     start or ITEM_ONE.match(lines[0]))):
             out.append(ln.strip())
-        seen += here
+        seen += here[:MAX_SEEN]
+        graded, above = graded or bool(grade), bool(new and start)
     return out
 
 
