@@ -17,7 +17,7 @@ student conditions).
   is the caller's model is labelled `SAME-MODEL`.
 - **Findings written in bold are counted.** `**1. ...**`, `**1.** ...`, `Finding 1:` and a single
   `Finding:` were not recognised, so an answer with two correct findings was summed up as
-  "0 finding(s)". Zero is now reported only for a line that says just `findings: 0`, or for a plain
+  "0 finding(s)". Zero is now reported only for the line `findings: 0`, or for a plain
   "No issues found." in an answer that cites no line of a file. Anything else says
   `findings NOT COUNTED`: read the answer.
 

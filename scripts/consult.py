@@ -3267,7 +3267,7 @@ def consented(cfg, seat_name, env=None):
                                    "pinned": "preapproved",
                                    "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
                 if lock.held:       # else it is pinned on the next use
-                    _write_json(CONSENT_PATH, data)
+                    _written(CONSENT_PATH, data)
             rec = appr[seat_name]
     if not isinstance(rec, dict):
         return False
@@ -3278,9 +3278,17 @@ def consented(cfg, seat_name, env=None):
     return rec.get("fingerprint") == consent_fingerprint(seat, cfg, env)
 
 
+def _written(path, data):
+    """_write_json for a file consult can go on without; a folder it may not write to is a False."""
+    try:
+        return _write_json(path, data)
+    except OSError:
+        return False
+
+
 def _write_consent(lock, data):
     """Only while the lock is still ours: another run may have taken it over during a long pause."""
-    if not lock.held or not _write_json(CONSENT_PATH, data):
+    if not lock.held or not _written(CONSENT_PATH, data):
         raise ConsentFileBusy("the consent file %s was taken over by another consult run or could "
                               "not be written, so nothing was recorded" % CONSENT_PATH)
 

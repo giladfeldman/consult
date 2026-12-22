@@ -42,7 +42,7 @@ _THING = r"(?:findings?|issues?|defects?|problems?)"
 _FOUND = r"(?:[ \t]+(?:were[ \t]+|was[ \t]+)?(?:found|identified|reported|to report|at all))?"
 # No pattern below meets a longer run of marks and blanks, or a longer unbroken word: some take
 # quadratic time or worse on one.
-_RUNS = re.compile(r"([^\w\n]{200})[^\w\n]+|(\S{2000})\S+")
+_RUNS = re.compile(r"((?:[^\w\n]|_){200})(?:[^\w\n]|_)+|(\S{2000})\S+")
 # What may follow a zero: the end, a full stop, a dash, an opening bracket. Not a comma or a
 # semicolon: "No issues found, but ..." goes on.
 _TAIL = (_FOUND + r"(?=[*_`]*[ \t]*(?:$|\.(?!\d)|[!)\u2013\u2014]|-+[ \t]|"
@@ -78,7 +78,7 @@ ONE_PART = re.compile(r"^" + _MARK + r"(?:claims?|questions?|parts?|items?|check
                       r"[ \t]*#?\d", re.I)
 LABEL_ONLY = re.compile(r"^\s{0,3}(?:[*_]{2,3}[^*_\n]{1,80}[*_]{2,3}:?|[^\n]{1,80}:[*_]*)[ \t]*$")
 # "No issues found. However, ..." says there is something.
-CONTRAST = re.compile(r"\b(?:but|however|except|although|though|apart from|other than|aside from)\b", re.I)
+CONTRAST = re.compile(r"\b(?:(?:not|n't)[ \t]+hold|but|however|except|although|though|apart from|other than|aside from)\b", re.I)
 # Signs of a finding in some layout, whatever else the answer says. `HIGH: none` is not one.
 SEVERITY_LINE = re.compile(r"^[-*_#>\[( \t]*(?:(?:CRITICAL|HIGH|MEDIUM|MED|LOW)\b|"
                            r"(?:Critical|High|Medium|Med|Low)(?=[*_`]*[ \t]*(?::|[-\u2013\u2014][ \t])))"
@@ -91,6 +91,8 @@ FINDING_SIGN = re.compile(r"\bseverity\b[*_`:= \t]{1,8}(?:critical|high|medium|m
 VERIFICATION = re.compile(r"^\s{0,3}(?:#{1,6}\s+[*_]*(?:\d{1,2}[.)]\s+)?verification\b|[*_]{2,3}verification[*_: ]*$)", re.I)
 BOLD_HEAD = re.compile(r"^\s{0,3}[*_]{2,3}(?:review\s+)?(?:findings?|issues?|review)\b[^\n]{0,60}[*_]{2,3}:?\s*$",
                        re.I)
+FINDINGS_HEAD = re.compile(r"^[\s#*_]*(?:\d{1,2}[.)]\s+)?(?:review\s+)?(?:findings?|issues?)\b", re.I)
+PROOF_TOKEN = re.compile(r"\bCONSULT-[0-9A-F]{8,}\b")
 ITEM_BUL = re.compile(r"^[-*]\s+(.*)$")
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s")
 FILE_LINE = re.compile(r"([A-Za-z0-9_.][A-Za-z0-9_./\\-]*\.[A-Za-z0-9]{1,8}):(\d{1,6})"
@@ -208,68 +210,90 @@ def _lines(text):
     return _RUNS.sub(lambda m: m.group(1) or m.group(2), text or "").splitlines()
 
 
-def _names_a_line(lead):
-    """Only the place of a line: markup, numbers, "line 9 of", a path, and one other word."""
+def _names_a_line(lead, others=1):
+    """Only the place of a line: markup, numbers, "line 9 of", a path, and `others` more words."""
     if len(lead) > 200:
         return False
     words = [w for w in re.findall(r"[\w./\\-]+", re.sub(r"#?\bL\d+", "", lead, flags=re.I))
              if re.search(r"[^\W\d]", w) and w.lower().strip(".") not in _LEAD_WORDS]
     other = [w for w in words if not re.search(r"[./\\]", w.strip("."))]
-    return len(other) <= 1 and not any(_SEVERITY.match(w) for w in other)
+    return len(other) <= others and not any(_SEVERITY.match(w) for w in other)
 
 
-def _is_a_finding(ln):
-    """An item, and not only the label over a copied line (`1. `a.py` line 9:`)."""
-    label = _names_a_line(ln) and re.search(r"[\w-]\.[A-Za-z]|\bline\b", ln)
-    return bool((_is_numbered(ln) or ITEM_ONE.match(ln)) and not label)
-
-
-def _copied(lines, planted, section=False):
-    """Indexes of the lines that ARE a planted line, the first place of each. In the Verification
-    section (`section`) that is the first line that contains it, quoted or not, unless it is an item
-    that says more. Elsewhere only its place may stand before it, and a `> ` line is evidence."""
+def _copied(lines, planted, start=None, stop=None):
+    """Indexes of the lines that ARE a planted line, the first place of each: only its place may
+    stand before it. Between `start` and `stop`, the Verification section, its place may also stand
+    after it, and it may be a `> ` line; anywhere else that is evidence for a finding."""
     out, have = set(), [D.norm(ln) for ln in lines] if planted else []
     for text in planted or ():
         want = D.norm(D.unwrap_code(text))
         for i, ln in enumerate(have):
             at = ln.find(want) if want else -1
-            if at == -1 or i in out:
+            if at == -1 or i in out or not _names_a_line(ln[:at]):
                 continue
-            if section and not _is_numbered(lines[i]) and not _A_SEVERITY.search(lines[i][:60]):
-                out.add(i)
-                break
-            if (section or not QUOTE_LINE.match(lines[i])) and _names_a_line(ln[:at]) and (
-                    not ln[at + len(want):].strip("`*_\"' .")):
+            tail, inside = ln[at + len(want):], start is not None and start < i < stop
+            if not tail.strip("`*_\"' .") and not QUOTE_LINE.match(lines[i]) or (
+                    inside and _names_a_line(tail, 0)):
                 out.add(i)
                 break
     return out
 
 
-def without_verification(lines, planted=()):
-    """The answer minus the proof of reading: the `## Verification` section and every planted line
-    the seat copied (`planted`: their texts). A copied line may look like a bullet, a numbered
-    item, a heading or a fence; it is none of them. The section ends after its last copied line (and
-    the fence around it), and never later than the next heading or the first item that is not a
-    label over a copy: a brief asks for no heading over the findings, and one line too many is
-    better than a finding lost."""
-    clear = _copied(lines, planted)
-    lines = ["" if i in clear else ln for i, ln in enumerate(lines)]
+def _never_closed(lines):
+    """The index of a fence that is opened and never closed, else None."""
+    mark = at = None
+    for i, ln in enumerate(lines):
+        m = FENCE.match(ln)
+        if m and mark is None:
+            mark, at = m.group(1), i
+        elif m and m.group(1) == mark:
+            mark = at = None
+    return at
+
+
+def _proof_section(lines):
+    """(first, end) of the Verification section, to the next heading; (None, None) without one."""
     fl = _fenced(lines)
     start = next((i for i, (ln, inf) in enumerate(fl) if not inf and VERIFICATION.match(ln)), None)
     if start is None:
+        return None, None
+    return start, next((j for j in range(start + 1, len(fl)) if not fl[j][1] and (
+        HEADING.match(lines[j]) or BOLD_HEAD.match(lines[j]))), len(lines))
+
+
+def without_verification(lines, planted=()):
+    """The answer with the proof of reading blanked: every planted line the seat copied (`planted`:
+    their texts), and in the `## Verification` section its heading, the token and a label over a
+    copied line. A copied line may look like a bullet, a numbered item, a heading or a fence; it is
+    none of them. Nothing else goes, because a brief asks for no heading over the findings and one
+    line too many is better than a finding lost. Only when `## Findings` is the next heading, and no
+    numbered item stands before it, does the whole section go."""
+    out = _copied(lines, planted)
+    lines = ["" if i in out else ln for i, ln in enumerate(lines)]
+    start, stop = _proof_section(lines)
+    if start is None:
         return lines
-    rest = [j for j in range(start + 1, len(fl)) if not fl[j][1]]
-    stop = next((j for j in rest if HEADING.match(lines[j]) or BOLD_HEAD.match(lines[j])
-                 or _is_a_finding(lines[j])), None)
-    if stop is not None:
-        # A label right above the finding or heading is not kept for nothing: cut up to there.
-        return lines[:start] + lines[stop:]
-    inside = clear | {start + 1 + c for c in _copied(lines[start + 1:], planted, section=True)}
-    last = max([c for c in inside if c > start], default=start)
-    close = next((j for j in range(last + 1, len(fl)) if not fl[j][1] or FENCE.match(lines[j])), None)
-    if close is not None and fl[last][1] and fl[close][1]:
-        last = close
-    return lines[:start] + lines[last + 1:]
+    more = _copied(lines, planted, start, stop) - out if len(out) < len(planted or ()) else set()
+    out |= more
+    lines = ["" if i in out or i == start or (start < i < stop and PROOF_TOKEN.search(ln)) else ln
+             for i, ln in enumerate(lines)]
+    for i in out:
+        j = i - 1
+        while j > start and (not lines[j].strip() or FENCE.match(lines[j])):
+            j -= 1
+        if start < j < stop and _names_a_line(lines[j], 0):
+            lines[j] = ""
+    at = _never_closed(lines)
+    if at is not None and any(at < i for i in out):     # around a copied line: it hides the rest
+        lines[at] = ""
+        stop = next((j for j in range(start + 1, len(lines)) if HEADING.match(lines[j])
+                     or BOLD_HEAD.match(lines[j])), len(lines))
+    fl = _fenced(lines)
+    if stop < len(lines) and FINDINGS_HEAD.match(lines[stop]) and not any(
+            not fl[j][1] and _is_numbered(lines[j]) and not _names_a_line(lines[j], 0)
+            for j in range(start + 1, stop)):
+        lines[start:stop] = [""] * (stop - start)
+    return lines
 
 
 _A_SEVERITY = re.compile(r"\b(?:CRITICAL|HIGH|MEDIUM|MED|LOW)\b")
@@ -293,9 +317,10 @@ def _is_numbered(ln):
 
 def _numbered_steps(fl):
     """Indexes of the numbered lines that are the steps of a `Check:` line, blank lines and fences
-    between them allowed: `1.` first, then each next number. After a blank line, or with a
-    `path:line`, the number that continues the FINDINGS wins, so no finding is lost as a step."""
-    out, item, step, armed, blank, check = set(), 0, 0, False, False, False
+    between them allowed. Indented deeper than their finding, all are; else `1.` first, then each
+    next number. A line further left than the steps is a finding again. After a blank line, or with
+    a `path:line`, a number beyond the last finding's is a finding, so none is lost as a step."""
+    out, item, left, step, at, armed, blank, check = set(), 0, 0, 0, 0, None, False, False
     for i, (ln, inf) in enumerate(fl):
         if inf:
             continue
@@ -304,14 +329,15 @@ def _numbered_steps(fl):
             continue
         m = ITEM_NUM.match(ln)
         number = int(m.group(1)) if m and m.group(1) else None
-        indented = bool(check and item and ln[:1].isspace())      # below the `Check:` of an item
-        if number is not None and (indented or (
-                (number == 1 if armed and not (blank and armed == ".") else step and number == step + 1)
-                and not ((blank or FILE_LINE.search(ln)) and item and number == item + 1))):
+        indent = len(ln) - len(ln.lstrip())
+        first = number == 1 if armed and not (blank and armed == ".") else False
+        follows = step and number == step + 1 and indent >= at
+        if number is not None and ((check and item and indent > left) or (
+                (first or follows) and not ((blank or FILE_LINE.search(ln)) and item and number > item))):
             out.add(i)
-            step = number
+            step, at = number, indent
         elif m or HEADING.match(ln):
-            step, check = 0, False
+            step, check, left = 0, False, indent
             item = number if number is not None else item
         label = REPRO.match(ln)
         check = check or bool(label)
@@ -387,8 +413,8 @@ def says_zero(text, planted=()):
     said = "\n".join(lines)
     if SEVERITY_LINE.search(said) or FINDING_SIGN.search(said) or CONTRAST.search(said):
         return False
-    part = under = False        # under a heading or label for one topic / right under "Findings"
-    topic, found = 0, False     # the level of the topic heading in force / a zero in a sentence
+    part = under = one = False  # under a heading or label for one topic / right under "Findings"
+    topic, found, asked = 0, False, False       # the level of the topic heading in force / a zero in a sentence
     for ln in lines:
         zero = ZERO_LABEL.search(ln) or ZERO_SENTENCE.match(ln)
         if HEADING.match(ln):
@@ -404,14 +430,19 @@ def says_zero(text, planted=()):
             if found and part:
                 return False
             continue
-        if part or ONE_PART.match(ln):
+        if ONE_PART.match(ln):
+            one = True              # `**Claim 1** - proof` and the lines right under it
+        one = one and bool(ln.strip())
+        if part or one:
             continue
         if ZERO_PLAIN.match(ln):
-            return True
-        found = found or bool(zero or (under and ZERO_ALONE.match(ln)))
+            if not re.search(r"[(\u2013\u2014]|0\W*-", ln):
+                return True
+            asked = True            # with a remark, which may narrow it: read on
+        found = asked or found or bool(zero or (under and ZERO_ALONE.match(ln)))
         if ln.strip() and not HEADING.match(ln):
             under = False
-    return found and not A_PLACE.search(said)
+    return found and (asked or not A_PLACE.search(said))
 
 
 class _Files(object):
