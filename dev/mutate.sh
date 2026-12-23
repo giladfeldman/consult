@@ -187,7 +187,7 @@ for m in "${MUTANTS[@]}"; do
     SD*)       suite="test_small_debts_20261222.py"; target="scripts/consult.py" ;;
     OD1|OD2)   suite="test_owner_decisions_20261219.py"; target="scripts/validate_output.py" ;;
     RW11|RW12) suite="test_guards_20261222.py"; target="scripts/consult.py" ;;
-    RU13|RX1|RX2|RX3|RX12|RX16|RX18|RX19|RY2|RZ5|RZ6|RZ8) suite="test_guards_20261222.py"; target="scripts/findings.py" ;;
+    RU13|RX1|RX2|RX3|RX12|RX16|RX18|RX19|RY2|RZ4|RZ5|RZ6|RZ8) suite="test_guards_20261222.py"; target="scripts/findings.py" ;;
     RW1|RW2|RW3|RW4|RW5) suite="test_review_r1_20261222.py"; target="scripts/findings.py" ;;
     RW*)       suite="test_review_r1_20261222.py"; target="scripts/consult.py" ;;
     BS5|BS19)  suite="test_unplaced_20261222.py"; target="scripts/consult.py" ;;

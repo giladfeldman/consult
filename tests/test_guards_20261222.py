@@ -10,6 +10,7 @@ X = "x = 1"
 
 @pytest.mark.parametrize("text", [
     "## Consent locking\n\nNo issues found.",
+    "## Claim 1\n\n### Findings\n\nNo issues found.",
     "None.\n\nThe parser divides wrongly.",
     "## Findings\n\nThe divisor is wrong.\n\nNone.",
     "No issues found. However, the divisor is wrong.",
