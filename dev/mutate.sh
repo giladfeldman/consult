@@ -139,6 +139,9 @@ done
 
 rc_total=0
 controlled=""
+# Seconds one suite may take. Without `timeout` (some Macs) a frozen suite has to be stopped by hand.
+LIMIT="${CONSULT_MUTATE_LIMIT:-600}"
+limited() { local t="$1"; shift; if command -v timeout >/dev/null; then timeout -k 10 "$t" "$@"; else "$@"; fi; }
 for m in "${MUTANTS[@]}"; do
   d="$(mktemp -d)"
   # Mirror the repo layout in the copy: scripts/, tests/ (with conftest.py), seats.json.
@@ -247,8 +250,8 @@ for m in "${MUTANTS[@]}"; do
   # CONTROL: the suite must pass in the copy BEFORE the mutation, once per suite; otherwise its
   # failures say nothing about the guard (2026-12-22: three always failed there).
   case " $controlled " in *" $suite "*) ;; *)
-    if ! ( cd "$d" && "$PY" -m pytest -q -p no:cacheprovider "tests/$suite" > control.log 2>&1 ); then
-      echo "!! $m -> CONTROL FAILED: tests/$suite fails without any mutation"
+    if ! ( cd "$d" && limited $((LIMIT / 2)) "$PY" -m pytest -q -p no:cacheprovider "tests/$suite" > control.log 2>&1 ); then
+      echo "!! $m -> CONTROL FAILED: tests/$suite fails, or takes over $((LIMIT / 2)) s, without any mutation"
       grep -E "^(FAILED|ERROR)" "$d/control.log" | head -5
       rc_total=1; rm -rf "$d"; continue
     fi
@@ -257,8 +260,14 @@ for m in "${MUTANTS[@]}"; do
   ( cd "$d" && "$PY" "$HERE/_mutate_apply.py" "$m" "$target" ) || {
       echo "$m -> MUTATION FAILED TO APPLY (anchor moved)"; rc_total=1; rm -rf "$d"; continue; }
   # pytest, not the file's own __main__ runner: the suites rely on conftest.py fixtures.
-  last="$( cd "$d" && "$PY" -m pytest -q -p no:cacheprovider "tests/$suite" 2>&1 | tail -1 )"
+  # A guard against a freeze is broken by a freeze: past the limit (the suite passed in half of it
+  # above) that is its own result, never a pass.
+  ( cd "$d" && limited "$LIMIT" "$PY" -m pytest -q -p no:cacheprovider "tests/$suite" > run.log 2>&1 )
+  ran=$?
+  last="$(tail -1 "$d/run.log")"
+  [ "$ran" = 124 ] || [ "$ran" = 137 ] && last="caught by time limit ($LIMIT s)"
   case "$last" in
+    "caught by time limit"*) n="$last" ;;
     *" failed"*) n="$(echo "$last" | grep -oE '[0-9]+ failed' | grep -oE '[0-9]+') failure(s)" ;;
     *" passed"*) n="0 failure(s)" ;;
     *) n="$last" ;;
@@ -268,7 +277,7 @@ for m in "${MUTANTS[@]}"; do
   # either the guard is untested, or the suite could not even run.
   case "$n" in
     "0 failure(s)") echo "   !! $m broke a guard nothing tests"; rc_total=1 ;;
-    *" failure(s)") : ;;
+    *" failure(s)"|"caught by time limit"*) : ;;
     *) echo "   !! $m did not produce a test result -- the suite failed to run"; rc_total=1 ;;
   esac
   rm -rf "$d"

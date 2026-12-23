@@ -175,3 +175,5 @@ suite on disk is listed here (a test checks that the list is complete):
 
 `bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 538 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.
+A suite that freezes is stopped after 600 seconds (`CONSULT_MUTATE_LIMIT`) and reported as `caught by
+time limit`; unbroken, it must pass in half that time.
