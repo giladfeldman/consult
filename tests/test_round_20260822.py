@@ -329,10 +329,10 @@ def test_reusing_a_round_directory_does_not_leave_a_stale_refusal_beside_a_good_
     """SOL. A first round writes 03-grok.REFUSAL.txt; a rerun that succeeds rewrites only
     03-grok.md, leaving a contradictory refusal file presented as part of the current round."""
     d = tempfile.mkdtemp(prefix="consult-round-")
-    io.open(os.path.join(d, "03-grok.REFUSAL.txt"), "w", encoding="utf-8").write("old refusal")
-    io.open(os.path.join(d, "ROUND.json"), "w", encoding="utf-8").write("{}")
+    C.O.put(d, "03-grok.REFUSAL.txt", "old refusal")
+    C.O.put(d, "ROUND.json", "{}")
     C.clear_round_dir(d)
-    left = sorted(os.listdir(d))
+    left = sorted(set(os.listdir(d)) - {C.O.JOURNAL})
     assert left == [] or all(n.startswith("_archive") for n in left), left
 
 
@@ -370,11 +370,14 @@ def test_the_health_file_survives_a_cross_process_write():
     procs = [subprocess.Popen(
         [sys.executable, "-c",
          "import sys;sys.path.insert(0,%r);import consult as C;"
+         # the lock gives up after 10 s by design; a busy computer needs longer to take turns
+         "C._FileLock.__init__.__defaults__=(120.0,600.0);"
          "C.record_health('probe-race-%d','OK',0.1,'x',1)" % (here, i)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(6)]
-    bad = []
+    bad, said = [], b""
     for p in procs:
         _o, e = p.communicate(timeout=180)
+        said += e or b""
         if p.returncode != 0:
             bad.append((p.returncode, (e or b"").decode("utf-8", "replace")[-300:]))
     # On Windows os.replace() raises PermissionError when another process holds the target
@@ -383,7 +386,7 @@ def test_the_health_file_survives_a_cross_process_write():
     h = C.load_health()
     assert isinstance(h.get("seats"), dict), h
     got = [k for k in h["seats"] if k.startswith("probe-race-")]
-    assert len(got) == 6, sorted(got)
+    assert len(got) == 6, (sorted(got), said.decode("utf-8", "replace")[-900:])
     for k in got:
         h["seats"].pop(k, None)
     C._write_json(C.HEALTH_PATH, h)

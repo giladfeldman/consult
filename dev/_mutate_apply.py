@@ -177,7 +177,7 @@ MUTATIONS = {
     "Z7": [("            if not fixish:\n                continue",
             "            if False:\n                continue")],
     # Z3  the archiver swallows a failed move again: a stale file reads as part of this round
-    "Z3": [("            stragglers.append((name, str(e)))", "            pass  # Z3")],
+    "Z3": [("    return dest, stragglers\n", "    return dest, []\n")],
     # Z4  the probe loses its retry -- a 30s network blip costs a whole provider again
     "Z4": [("PROBE_ATTEMPTS = 2", "PROBE_ATTEMPTS = 1")],
     # Z5  the probe retries ANY failure, spending a second vendor quota on a quota wall
@@ -576,7 +576,7 @@ MUTATIONS = {
     "L30": [('        return {"kind": None, "status": "missing", "reason": "no deterministic_check given"}', '        return {"kind": None, "status": "none", "reason": ""}')],
     # ---- v1.1 evidence, not opinion: per-finding labels (tests/test_findings_evidence_20261218.py)
     # C1  a finding with no quote and no check is not labelled an opinion
-    "C1": [('    elif repro:\n        label = CHECK_PROPOSED', '    elif True:\n        label = CHECK_PROPOSED')],
+    "C1": [('    elif repro or any(x["status"] == "incomplete" for x in searches):', '    elif True:')],
     # C2  an invented quote is accepted
     "C2": [('            else:\n                rec.update(status="struck", reason="not found in %s"', '            else:\n                rec.update(status="verified", found_line=0, reason="not found in %s"')],
     # C3  a quote shorter than the minimum is checked like any other
@@ -594,7 +594,7 @@ MUTATIONS = {
     # C9  a round no longer appends the clause to the seats' copy
     "C9": [('    elif F.ensure_evidence_clause(brief_path):', '    elif False:')],
     # C10 a round no longer labels its answers
-    "C10": [('            _ev = F.analyze(_text, repo, _named_for_binding, planted=[\n', '            continue\n            _ev = F.analyze(_text, repo, _named_for_binding, planted=[\n')],
+    "C10": [('            _ev = F.analyze(_text, repo, _named_for_binding, skip=[out_dir, original_brief], planted=[\n', '            continue\n            _ev = F.analyze(_text, repo, _named_for_binding, skip=[out_dir, original_brief], planted=[\n')],
     # ---- findings.py, review round 1 (Sonnet, 2026-12-18)
     # C11 an inline span shorter than the minimum after normalising is checked anyway
     "C11": [('        if len(needle) < MIN_QUOTE:\n            continue', '        if False:\n            continue')],
@@ -613,7 +613,7 @@ MUTATIONS = {
     # C18 any fenced block is a reproduction step
     "C18": [('            if nxt and FENCE.match(nxt[0][0]):\n                return True\n    return False', '            if nxt and FENCE.match(nxt[0][0]):\n                return True\n    return any(inf for _l, inf in lines)')],
     # C19 a leading dot is stripped from a path (.github -> github)
-    "C19": [('        while rel.startswith("./"):\n            rel = rel[2:]\n        if self.repo:\n', '        rel = rel.lstrip("./")\n        if self.repo:\n')],
+    "C19": [('        while rel.startswith("./"):\n            rel = rel[2:]\n        if self._elsewhere(rel):\n            return None\n        if self.repo:\n', '        rel = rel.lstrip("./")\n        if self._elsewhere(rel):\n            return None\n        if self.repo:\n')],
     # C20 a file:line inside a quote counts as a citation
     "C20": [('                    for m in FILE_LINE.finditer(prose_txt)] +', '                    for m in FILE_LINE.finditer(block)] +')],
     # C24 only the first citation of a finding is used to judge "near"
@@ -658,7 +658,7 @@ MUTATIONS = {
     # EV1  a search that found its text still verifies the absence
     "EV1": [('    if rec["hits"]:\n        return dict(rec, status="struck"', '    if False:\n        return dict(rec, status="struck"')],
     # EV2  a search reads files outside the repo
-    "EV2": [('            if (p == self.repo or p.startswith(self.repo + os.sep)) and os.path.exists(p):', '            if os.path.exists(p):')],
+    "EV2": [('any(real_inside(p, r) for r in [self.repo] + self.folders if r):', 'True:')],
     # EV3  one verified search of several is enough
     "EV3": [('    search_ok = bool(searches) and all(x["status"] == "verified" for x in searches)', '    search_ok = bool(searches) and any(x["status"] == "verified" for x in searches)')],
     # EV4  an empty "No evidence available:" counts as a declaration
@@ -873,14 +873,14 @@ MUTATIONS = {
     # ---- 1.2 debt batch C: consent, resume, round state, settings guard
     #      (tests/test_round_state_20261219.py)
     # RS1 answers are written straight into --out-dir again, where running peers read them
-    "RS1": [("    out_dir = stage or out_dir\n    os.makedirs(out_dir, exist_ok=True)\n    md =",
-             "    out_dir = out_dir\n    os.makedirs(out_dir, exist_ok=True)\n    md =")],
+    "RS1": [("        if not stage:\n            return O.put(out_dir, name, text)",
+             "        if True:\n            return O.put(out_dir, name, text)")],
     # RS2 staged answers are never published when the run ends
     "RS2": [("        # The run is over, however it ended: its answers become readable now.\n"
-             "        _publish_staged(_stage, out_dir)",
+             "        _publish_staged(_stage, out_dir, _rid_files)",
              "        pass")],
     # RS3 a resume does not look for answers a killed run left staged
-    "RS3": [("        _publish_staged(_stage, out_dir)      # answers a killed run left staged",
+    "RS3": [("        _publish_staged(_stage, out_dir, _rid_files)      # answers a killed run left staged",
              "        pass")],
     # RS4 a killed run's staged answers are published into the NEXT round, not archived
     "RS4": [("        # A killed earlier run's staged answers belong to the round being archived.\n"
@@ -934,7 +934,7 @@ MUTATIONS = {
     "RS21": [("        return [os.path.join(d, n) for d in _ancestors(start) for n in names",
               "        return [os.path.join(d, n) for d in _ancestors(start)[:2] for n in names")],
     # RS22 a .opencode folder holding only the installed binary is refused
-    "RS22": [('        return any(e != "bin" for e in os.listdir(path))', "        return True")],
+    "RS22": [('        return any(e not in own for e in os.listdir(path))', "        return True")],
     # RS23 the probe is sent under a settings file above its scratch folder
     "RS23": [("        _pc = project_config_files(seat, cwd, env)\n        if _pc:\n            shutil",
               "        _pc = []\n        if _pc:\n            shutil")],
@@ -1136,13 +1136,119 @@ MUTATIONS = {
     "BS36": [('            if level is None or mine <= (2 if level == 7 else level):', '            if True:')],
     "BS37": [('[ \\t]+(?=\\w+[^A-Za-z\\n]*$))?"', '[ \\t]+)?"')],
     "SD1": [('                    rec["cli_history"] = (', '                    rec["_dropped"] = (')],
-    "SD2": [('                if not now or not isinstance(rec, dict) or', '                if not isinstance(rec, dict) or')],
+    "SD2": [('(not now or rec.get("cli_version") == now) and (', '(rec.get("cli_version") == now) and ('), ('                if not now or was == now:', '                if was == now:')],
     "SD3": [('            if old.get("cli") == seat.get("cli"):', '            if False:')],
     "SD4": [('m = _VERSION.search(out or "") if rc == 0 and not late else None', 'm = _VERSION.search(out or "")')],
     "SD5": [('                    results[idx]["cli_version"] = _versions.get(entry["seat"])\n', '')],
     "SD6": [('                    if _lvl:\n                        effort_argv(cfg["seats"][cand], cand, level=_lvl)', '                    pass')],
     "SD7": [('    if out and repo:\n        read =', '    if False:\n        read =')],
     "SD8": [('''$HomeDir.TrimEnd('\\', '/') -match''', '$false -and $HomeDir -match')],
+    # ---- 1.2.2: the five audit faults (2026-12-23)
+    "OF1": [('    dest, stragglers, others = O.clear(out_dir, keep)', '    dest, stragglers = O.archive(out_dir, [n for n in os.listdir(out_dir) if not n.startswith("_archive") and n not in set(keep or ())])\n    others = []')],
+    "OF2": [('    refuse_foreign(out_dir, _is_round_output(cfg), original_brief)\n', '')],
+    "OF3": [('            why = None if key else "consult did not write the %s that is there" % name', '            why = None')],
+    "OF4": [('            if key and (changed or run is not None and', '            if key and (run is not None and')],
+    "OF5": [('changed or run is not None and files[key].get("run") != run', 'changed')],
+    "OF6": [('                if left:\n                    why =', '                if False:\n                    why =')],
+    "OF7": [('        files[name] = {"sha256": hashlib.sha256(data).hexdigest(), "run": run}\n        _save(out_dir, files)\n        replace(path, data)', '        replace(path, data)\n        files[name] = {"sha256": hashlib.sha256(data).hexdigest(), "run": run}\n        _save(out_dir, files)')],
+    "OF8": [('            or n == JOURNAL and _recorded(out_dir) is None]', '            ]')],
+    "OF9": [('    if _recorded(out_dir) is None:\n        raise NotOurs(out_dir, [JOURNAL])\n', '')],
+    "OF10": [('            refuse_foreign(a.out_dir, lambda n: n.lower() in _mine)\n', '            pass\n')],
+    "OF11": [('        refuse_foreign(a.out_dir, lambda n: n.lower() == "stage1-brief.md" if a.dry_run\n                       else bool(D.OUTPUT_NAME.match(n)))\n', '        pass\n')],
+    "OF12": [('            while os.path.lexists(old):', '            while False:')],
+    "OF13": [('        _kept, _ = O.archive(a.out_dir, _before)', '        _kept = [os.remove(os.path.join(a.out_dir, n)) for n in _before] and None')],
+    "OF14": [('        _rid_files = _read_json(os.path.join(out_dir, CHECKPOINT), {}, update=True).get("run") or _rid', '        _rid_files = _rid')],
+    "DS1": [('            "REDIRECTED, see the next line" if away else _login(seat, cfg)))', '            _login(seat, cfg)))')],
+    "DS2": [('        if away:\n            lines.append("      NOT sent', '        if False:\n            lines.append("      NOT sent')],
+    "DS3": [('        return host + (":%d" % u.port if u.port else "") if', '        return url if')],
+    "DS4": [('        files = [("its settings file %s" % p, _read_text(p)) for p in user_config_routing(seat, env)]', '        files = []')],
+    "DS5": [('    if tool not in _OWN_HOSTS:\n', '    if False:\n')],
+    "DS6": [('    if not (isinstance(rec, dict) and rec.get("disclosed") == DISCLOSURE_VERSION) and any(', '    if False and any(')],
+    "DS7": [('                    print(disclosure(cfg, ask, e.out_dir, e.extra_dirs))\n', '')],
+    "DS8": [('    if keys:\n        return "with the key in', '    if False:\n        return "with the key in')],
+    "DS9": [('    p = shutil.which(name)\n    if not p or os.path.dirname(name):', '    p = shutil.which(name)\n    if True:')],
+    "DS10": [('        elif _routes(seat, cfg)[1]:', '        elif False:')],
+    "DS11": [('    if proxies:\n        lines.append(', '    if False:\n        lines.append(')],
+    "DS12": [('                    if old_at and re.sub(', '                    if False and re.sub(')],
+    "DS13": [('        env.setdefault("NoDefaultCurrentDirectoryInExePath", "1")', '        pass')],
+    "DS14": [('    if provider and provider != "openai":', '    if False:')],
+    "NR1": [('        if empty:\n            # THE REVIEW MAY', '        if False:\n            # THE REVIEW MAY')],
+    "NR2": [('    if empty:\n        return finish(EMPTY, "no review: " + empty)\n\n    out["proof"]', '    if False:\n        return finish(EMPTY, "no review: " + empty)\n\n    out["proof"]')],
+    "NR3": [('            if not (pf and nonce.lower() in (body or "").lower()):', '            if True:')],
+    "NR4": [(' or _PROOF_TALK.match(ln)):', '):')],
+    "NR5": [('(echoed if ln in src else out).append', 'out.append')],
+    "NR6": [('    if _ALL_CLEAR.search(own): ', '    if _ALL_CLEAR.search(text or ""): ')],
+    "NR7": [('all(_only_narrates(p) for p in said)', '_only_narrates(own)')],
+    "NR8": [('all(_only_narrates(p) for p in said)', 'False')],
+    "NR9": [('        if raw.startswith("--- recovered from plan file "):\n            continue\n', '')],
+    "PS1": [('            if os.path.isfile(p) and real_inside(p, self.repo):', '            if os.path.isfile(p):')],
+    "PS2": [('        if p and os.path.isdir(p) and any(real_inside(p, r) for r in [self.repo] + self.folders if r):', '        if p and os.path.isdir(p):')],
+    "PS3": [('((?:(?<![A-Za-z0-9_.])[A-Za-z]:)?[\\\\/]{0,2}[\\w.]', '([\\w.]')],
+    "PS4": [(':(?![\\\\/])|;)', ':|;)')],
+    "PS5": [('        if not rel.startswith("//"):\n            return False', '        if True:\n            return False')],
+    "PS6": [('                        and not any(real_inside(x, p) for x in wide)]', '                        ]')],
+    "PS7": [('    if skipped:\n        # NOT FOUND', '    if False:\n        # NOT FOUND')],
+    "PS8": [('    if raw.startswith(_PACKED):', '    if False:')],
+    "PS9": [('    raw = raw.replace(b"\\0", b"")\n', '')],
+    "PS10": [('        for full, why in self._listed(p) or self._walked(p):', '        for full, why in self._walked(p):')],
+    "PS11": [('                if first in names or re.match(r"_archive-\\d\\d\\d?$", first):', '                if False:')],
+    "PS12": [('                        yield full, "a link to a folder elsewhere"', '                        pass')],
+    "PS13": [('    elif repro or any(x["status"] == "incomplete" for x in searches):', '    elif repro:')],
+    "PS14": [('        files = [f for f in files if os.path.normcase(os.path.realpath(f)) in real]\n', '')],
+    "PS15": [('    files = [f for f in files if _real_inside(f, repo)\n             and not', '    files = [f for f in files if not')],
+    "PS16": [('    if res.get("ignored") and c[SEARCH_VERIFIED]:', '    if False:')],
+    "PS17": [('    if raw[:2] in (b"\\xff\\xfe", b"\\xfe\\xff"):', '    if False:')],
+    # after the review of the finished change
+    "OF15": [(' and \\\n                            sha256(at) == files[k].get("sha256"):', ':')],
+    "OF16": [('n.lower() == "stage1-brief.md" if a.dry_run', 'False if a.dry_run')],
+    "OF17": [('lambda n: n.lower() == "stage1-brief.md" if a.dry_run\n                       else bool(D.OUTPUT_NAME.match(n))', 'lambda n: bool(D.OUTPUT_NAME.match(n))')],
+    "DS15": [('    return used, [u for u in every if u not in used]', '    return every, []')],
+    "DS16": [('        return get("profiles", chosen, key) if chosen and get("profiles", chosen, key)[0] else get(key)', '        return get(key)')],
+    "DS17": [('[("the variable OPENCODE_CONFIG_CONTENT", inline or "")] + files', 'files')],
+    "DS18": [('            not r.startswith(_UNKNOWN_COMMAND) for r in', '            True for r in')],
+    "DS19": [('    except (ValueError, KeyError, TypeError, AttributeError):\n        return None', '    except (ValueError, KeyError, TypeError, AttributeError):\n        return [], every')],
+    "DS20": [('            at = head.group(1).strip() + "."', '            at = ""')],
+    "DS21": [('        chosen = m.group(1) if m else argv[i + 1] if x in ("--profile", "-p") and i + 1 < len(argv) else chosen', '        pass')],
+    "NR10": [('len(echoed) == 1 and _OPTION.match(echoed[0]):', 'False:')],
+    "NR11": [('#{1,6}\\s", raw) or _ALL_CLEAR.search(raw):', '#{1,6}\\s", raw):')],
+    "NR12": [('or len(own) < 3', 'or True')],
+    "NR13": [('or len(own) < 3', 'or False')],
+    "PS18": [('files.total - files.read.get(path, 0) + size', 'files.total + size'), ('files.total += len(raw) - files.read.get(path, 0)', 'files.total += len(raw)')],
+    "PS19": [('aside = why == _PACKED_WHY and files.resolve(place.strip()) is None', 'aside = False')],
+    "PS20": [('aside = why == _PACKED_WHY and files.resolve(place.strip()) is None', 'aside = why == _PACKED_WHY')],
+    "PS21": [('    if not rec["files"]:\n        skipped, packed = skipped + packed, []', '    if False:\n        skipped, packed = skipped + packed, []')],
+    "PS22": [('                if x in _TOOL_DIRS:', '                if False:')],
+    "PS23": [('        if got is None and self.repo and re.match(r"^/[^/]", rel):', '        if False:')],
+    "PS24": [('            if why is None and not self._allowed(full):', '            if why is None and os.path.islink(full) and not real_inside(full, p):')],
+    "PS25": [('    if res.get("compressed") and c[SEARCH_VERIFIED]:', '    if False:')],
+    "NR14": [('_NARRATION.match(said) and not _RESULT.search(said))', 'False)')],
+    "NR15": [('_NARRATION.match(said) and not _RESULT.search(said))', '_NARRATION.match(said))')],
+    "NR16": [('len(echoed) == 1 and _OPTION.match(echoed[0]):', 'len(echoed) == 1:')],
+    "PS26": [('        if path in self.skip_files: ', '        if False: ')],
+    "PS27": [('[\\w.][\\w./\\\\-]*', '[A-Za-z0-9_.][A-Za-z0-9_./\\\\-]*')],
+    "PS28": [('        if got is None and re.match(r"[^\\x00-\\x7f]", rel):', '        if False:')],
+    "OF18": [('        for _d in [] if a.dry_run or', '        for _d in [] if True or')],
+    "OF19": [('            if i == 24:\n                raise\n            threading.Event().wait(0.02 * (i + 1))\n    got', '            return None\n    got')],
+    "DS22": [('    text = text.lstrip("\\ufeff")         # Windows', '    # Windows')],
+    "DS23": [('(seat_model(seat) or data["model"])', 'str(seat_model(seat) or "")')],
+    # RS25  one refused read counts as an empty or a changed file
+    "RS25": [('if i + 1 == attempts or os.path.isdir(path):', 'if True:')],
+    # RS26  a file that stays held is written over as if empty (health log, progress, consent)
+    "RS26": [('        if update:\n            raise StateFileHeld', '        if False:\n            raise StateFileHeld')],
+    # RS27  a digest is refused once and the file counts as changed
+    "RS27": [('def sha256(path, attempts=20):', 'def sha256(path, attempts=1):')],
+    # RS28  a held lock file is taken for another run's and left behind
+    "RS28": [('return O.patient(lambda: O.read_bytes(self.path), self.path) == self.token',
+              'return O.read_bytes(self.path) == self.token')],
+    # RS29  a health entry that could not be written is dropped without a word
+    "RS29": [('    if not _write_json(HEALTH_PATH, h):', '    if _write_json(HEALTH_PATH, h) is None:')],
+    # RS30  the lock is not taken while the state folder does not exist yet
+    "RS30": [('            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)', '            pass')],
+    # RS31  the files OpenCode 1 writes beside its own program count as project settings
+    "RS31": [('_OPENCODE_OWN = {"bin", ', '_OPENCODE_OWN = {"bin"}; _ = {')],
+    # RS32  the same files in a project's own folder no longer stop the send
+    "RS32": [('_OPENCODE_OWN if os.path.normcase(d) == home else {"bin"}', '_OPENCODE_OWN')],
+    "DS24": [('        if str(tok).startswith("--model="):', '        if False:')],
 }
 
 

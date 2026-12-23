@@ -149,8 +149,8 @@ with the reason. Asking for an opinion is fine; the answer then says plainly tha
 | Label | What the script found |
 |---|---|
 | `QUOTE-VERIFIED` | at least one `> ` quote that matches the cited file (same normalised exact match as debate mode; a hit more than 3 lines from the cited line is flagged `quote_far_from_cited_line`) |
-| `SEARCH-VERIFIED` | for a finding about something **missing**: every `Searched: "<exact text>" in <file or folder>` line was run by the script over text files inside `--repo` (or files the brief names) and found nothing. A search that finds its text is struck (`search_found_hits`); a path outside the repository is never searched |
-| `CHECK-PROPOSED` | no verified quote or search, but a `Check:` / `Reproduce:` / `Test:` line with a real step (or a bare `Check:` followed by a fenced block; `none` or `n/a` is not a step). consult **never runs it**: running a model's command is a security risk. You or your agent run it |
+| `SEARCH-VERIFIED` | for a finding about something **missing**: every `Searched: "<exact text>" in <file or folder>` line was run by the script over the files inside `--repo` (or files and folders the brief names) and found nothing. In a git project a folder means its tracked and new files, hidden folders included; what git ignores is left out unless the line names it. A search that finds its text is struck (`search_found_hits`); a path outside the repository, through `..` or a link too, is never read |
+| `CHECK-PROPOSED` | no verified quote or search, but a `Check:` / `Reproduce:` / `Test:` line with a real step (or a bare `Check:` followed by a fenced block; `none` or `n/a` is not a step). consult **never runs it**: running a model's command is a security risk. You or your agent run it. Also a `Searched:` line consult could not finish (`search_incomplete`): something in it was compressed, unreadable or too large, and the summary names it |
 | `OPINION (declared)` | none of these, and the finding says `No evidence available: <why>` (at least 10 characters) |
 | `OPINION (undeclared)` | none of these and no statement: flagged `format_gap` |
 

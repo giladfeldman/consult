@@ -60,8 +60,7 @@ def _leave_what_a_round_leaves(out_dir, seats, nonce="CONSULT-A09929258A48"):
     for row in seats.values():
         if row.get("verdict") == V.OK and row.get("file"):
             path = os.path.join(out_dir, row["file"])
-            with io.open(path, "w", encoding="utf-8") as fh:
-                fh.write("answer\n")
+            C.O.put(out_dir, row["file"], "answer\n")
             row["sha256"] = C._file_sha256(path)   # what the round recorded it wrote
     C._write_json(C._round_secret_path(out_dir), {"nonce": nonce, "challenges": {}})
     # ...and its progress file names that key by hash (round 6: no hash, no reuse).
@@ -83,9 +82,9 @@ class _Harness(object):
 
     def write_checkpoint(self, seats):
         key = _leave_what_a_round_leaves(self.d, seats)
-        with io.open(os.path.join(self.d, C.CHECKPOINT), "w", encoding="utf-8") as fh:
-            json.dump({"seats": seats, "updated": "2026-08-25T14:00:00Z", "nonce_sha256": key,
-                       "binding": C.round_binding(C.load_seats(), self.brief)}, fh)
+        C.O.put_json(self.d, C.CHECKPOINT, {
+            "seats": seats, "updated": "2026-08-25T14:00:00Z", "nonce_sha256": key,
+            "binding": C.round_binding(C.load_seats(), self.brief)})
 
     def run(self, roster=("sonnet", "sol", "haiku"), stale_snapshot=None):
         """`stale_snapshot`, when given, is what `run_round` READS at round start, while the

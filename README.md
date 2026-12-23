@@ -17,7 +17,9 @@ have guessed. A model that could not run is reported with its reason, never sile
 [python.org](https://www.python.org/downloads/).
 
 **2. Have at least one other model's command-line tool, signed in.** consult calls these tools on
-your computer, under your own accounts:
+your computer, under your own accounts. The first time, it shows you where the brief goes and which
+program sends it, and waits for your yes; if your settings send it to another address (a company
+gateway, say), the text names that address:
 
 | tool | models | get it |
 |---|---|---|
@@ -113,8 +115,8 @@ opinion is welcome, but it says so, and it is shown as one.
   | Label | What the script established |
   |---|---|
   | `QUOTE-VERIFIED` | the quoted text is in the cited file |
-  | `SEARCH-VERIFIED` | the script ran the search over files inside the repository and found nothing, so the absence is confirmed |
-  | `CHECK-PROPOSED` | a check was given; consult never runs it, so it is not verified until someone does |
+  | `SEARCH-VERIFIED` | the script ran the search over every file of the project (hidden folders included, files git ignores not) and found nothing, so the absence is confirmed |
+  | `CHECK-PROPOSED` | a check was given; consult never runs it, so it is not verified until someone does. Also a search consult could not finish: the summary then says `NOT SEARCHED` and names what was left out (a very large file, say). Compressed files (PDF, Office, zip) are never searched; the summary counts them |
   | `OPINION (declared)` | the model said it has no evidence, and why |
   | `OPINION (undeclared)` | no evidence and no statement: a format gap |
 
@@ -387,6 +389,6 @@ This software is licensed under the [GNU Affero General Public License v3.0](LIC
 
 **How to cite.** If you use this software in research, please cite it. GitHub's *Cite this repository* button (from [CITATION.cff](CITATION.cff)) gives APA and BibTeX. In APA style:
 
-> Feldman, G. (2026). *consult: cross-model second opinions with proof of reading for AI coding agents* (Version 1.2.1) [Computer software]. https://github.com/giladfeldman/consult
+> Feldman, G. (2026). *consult: cross-model second opinions with proof of reading for AI coding agents* (Version 1.2.2) [Computer software]. https://github.com/giladfeldman/consult
 
 <!-- license-citation:end -->

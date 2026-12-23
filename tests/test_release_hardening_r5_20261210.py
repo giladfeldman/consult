@@ -147,6 +147,7 @@ def test_dispatch_refuses_a_seat_without_consent(tmp_path, monkeypatch):
         C.dispatch(cfg, "sonnet", "prompt")
     assert looked == []
     C.record_consent(cfg, ["sonnet"])
+    del looked[:]       # recording the consent notes which program it is for
     C.dispatch(cfg, "sonnet", "prompt")
     assert looked == ["sonnet"], "the control: an approved seat is dispatched"
 

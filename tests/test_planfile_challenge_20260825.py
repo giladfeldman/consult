@@ -316,14 +316,14 @@ def test_the_two_proof_of_reading_call_sites_agree():
     STDOUT" -- a property of the TRANSPORT, not of the review. The same payload must get
     the same verdict whichever channel carried it.
 
-    The payload is deliberately one that ONLY the bypass can pass: verbatim quotes and the
-    nonce, and nothing else -- no finding, no file:line, no all-clear. Shape alone would
-    refuse it. Delivered on stdout it is accepted today; delivered in a plan file it must
+    The payload is deliberately one that ONLY the bypass can pass: verbatim quotes, the nonce and
+    a few words of answer (since 1.2.2 the proof alone is no review) -- no finding, no file:line,
+    no all-clear. Shape alone would refuse it. Delivered on stdout it is accepted today; delivered in a plan file it must
     be accepted too, or the two channels are being judged by different rules.
     """
     quote = "the reconciliation guard is unreachable and therefore untested decoration"
     ch = [{"file": "a.py", "line": 7, "text": quote}]
-    proof = "## Verification\n\n`%s`\n\n`a.py` line 7:\n`%s`\n" % (LIVE_NONCE, quote)
+    proof = "## Verification\n\n`%s`\n\n`a.py` line 7:\n`%s`\n\nYes, that branch never runs.\n" % (LIVE_NONCE, quote)
 
     on_stdout = V.classify(CLAUDE, proof, "", returncode=0, nonce=LIVE_NONCE,
                            started_at=time.time() - 300, plans_dir=os.devnull,

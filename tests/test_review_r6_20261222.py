@@ -56,9 +56,9 @@ def test_a_zero_about_one_part_is_not_the_answer(text):
 @pytest.mark.parametrize("unit", ["_ ", "_ *", "_\xa0", "` _ "])
 @pytest.mark.parametrize("lead", ["1. a.py:3 x\nCheck: ", "1. a.py:3 x\nNo evidence available: ", "findings: 0"])
 def test_marks_mixed_with_blanks_are_cut(lead, unit):
-    t = time.time()
+    t = time.process_time()      # not the clock: a busy computer is no slow pattern
     F.analyze(lead + unit * 60000 + "x")
-    assert time.time() - t < 20
+    assert time.process_time() - t < 20
 
 
 # ------------------------------------- the consent record

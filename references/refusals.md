@@ -10,7 +10,7 @@ with its verbatim reason in `NN-<seat>.REFUSAL.txt` and `ROUND.json`, never skip
 | `TRUST` | the tool refused an untrusted folder | Codex: `--skip-git-repo-check` (already in `seats.json`) |
 | `QUOTA` | 429, rate or usage limit, out of credits, billing | consult substitutes the next seat; wait for the reset or use another seat |
 | `DEAD_TIER` | the tool's free tier is discontinued | use another seat |
-| `EMPTY` | the tool ran and returned nothing usable | consult looks for a plan file first, then (where the tool kept a session) asks the same session for the answer |
+| `EMPTY` | the tool ran and returned nothing usable, or only the proof of reading (the token and the quoted lines) and no word about the material | consult looks for a plan file first, then (where the tool kept a session) asks the same session for the answer |
 | `NARRATION_ONLY` | the seat returned its reasoning trace, not the answer | re-run that seat; the work may have been done. Do not rewrite the brief |
 | `NONCE_MISSING` | the planted token did not come back | the seat did not read the brief; re-run |
 | `CHALLENGE_MISSED` | the quoted lines did not come back | check for a plan file first. The record's `quote analysis` says whether each quote was `misnumbered` (a real line at another number), `not in file` (invented) or missing. `challenge_coverage` in `ROUND.json` says `insufficient` when the seat was asked for one line only, or `none` |

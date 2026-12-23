@@ -64,10 +64,14 @@ stood in for, if it was a substitute) is asked again. A substitute you now ask f
 its own request, and the request it stood in for is asked again. A wall-clock cap then costs one seat, not the round. A run that ends near exactly
 600 s is that cap, not a provider.
 
-**Do not keep a log you need inside `--out-dir`.** consult moves anything it did not write into
-`_archive-NN/` at the start of a round (once every seat is approved and the round can start; a round
-that stops for consent or a read check archives nothing), which can move a log from under the process writing it. Write
-logs elsewhere.
+**`--out-dir` may hold your own files; consult touches only what it wrote.** It lists each file it
+writes, with a checksum, in `.consult-files.json` there. A new round moves the listed files of the
+earlier one into `_archive-NN/` (once every seat is approved and the round can start; a round that
+stops for consent or a read check archives nothing). An answer you edited is archived too, never
+overwritten. A file consult did not write stays where it is; when it has a name the round needs
+(`01-sonnet.md`, `ROUND.json`), nothing is sent and consult names the file. `run`, `debate` and
+`--resume` follow the same rule. A folder made before 1.2.2 has no
+list: consult leaves it as it is and asks for a new `--out-dir`.
 
 ## Other commands
 

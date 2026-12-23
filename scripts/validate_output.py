@@ -566,6 +566,99 @@ def echo_ratio(text, source):
     return sum(len(ln) for ln in lines if ln in src) / total
 
 
+_PLAN_MARK = "\n\n--- recovered from plan file %s ---\n"
+
+
+# A line that is WHOLLY about the proof, never one that says something of the material: "line 3
+# is wrong" and "the file is never closed" are findings.
+_PROOF_TALK = re.compile(
+    r"^(?:(?:here (?:are|is)|these are|below (?:are|is)|as (?:requested|asked))\b[^:]{0,90}\b(?:lines?|quotes?|token|"
+    r"text|proof)\b[^:]{0,40}|"
+    r"(?:i(?: have|'ve)? )?(?:read|opened|copied|quoted|reproduced)(?: and [a-z]+)? (?:the|all|every|each|both)\b"
+    r"(?: [a-z]+){0,5} (?:files?|briefs?|lines?|material)|"
+    r"(?:the )?(?:planted|requested|required|quoted|copied|verbatim|challenge|proof|verification)"
+    r"(?: (?:of|reading|planted|verbatim|lines?|quotes?|token|text|proof|complete|done)){1,4}|"
+    r"(?:the )?(?:token|nonce|quotes?|lines?|brief|files?|source|proof|done|end)|"
+    r"(?:findings?|total)\W*[1-9]\d*)\W*$", re.I)
+
+
+# A heading that only names a part of the answer, or the answer itself (a first-level title). Any
+# other heading can be the finding: "## Missing lock around the update".
+_HEAD_WORD = re.compile(r"proof|review(?:ed)?|findings?|issues?|verification|verified|summary|verdict|results?|planted|"
+                        r"quoted?s?|verbatim|requested|required|reading|token|nonce|lines?|answers?|notes?|analysis|"
+                        r"report|conclusions?|scope|files?|source|code|evidence|details?|overview|end|of|the|my|and|in|"
+                        r"from|for|by|to|a|i|what|how|read|checked|did|have", re.I)
+
+
+def _title(raw, words):
+    """Is this heading only a name? Any second-level one with fewer than three words of its own is."""
+    if not re.match(r"\s{0,3}#{1,6}\s", raw) or _ALL_CLEAR.search(raw):
+        return False
+    own = [w for w in re.findall(r"[^\W\d_]+", words) if not _HEAD_WORD.fullmatch(w)]
+    return bool(re.match(r"\s{0,3}#\s", raw)) or len(own) < 3
+
+
+# What a seat says it is ABOUT to do; "I've read both and found nothing wrong" is an answer.
+_ABOUT_TO = re.compile(r"^\s*(?:I'?ll\b|I will\b|I'?m going to\b|Let me\b|First,? I(?:'?ll| will)\b|"
+                       r"I have enough to\b|Now I'?ll\b)", re.I)
+_RESULT = re.compile(r"\b(?:found|no|not|nothing|none|never|\w+n't|wrong|right|correct|fine|is|are|was|were)\b", re.I)
+# A line of the brief that is an option to choose, not a question or an instruction.
+_OPTION = re.compile(r"[\W\d]*(?:[A-Z]{2,}\b|(?i:accept|reject|approve|yes|no|pass|fail|option)\b)")
+
+
+def _only_narrates(said):
+    return bool(_ABOUT_TO.match(said) or _NARRATION.match(said) and not _RESULT.search(said))
+
+
+def own_words(text, nonce=None, challenge=None, source=None):
+    """What the seat wrote beyond its proof of reading: `text` without the token, the planted
+    lines, lines of the brief, headings, labels and lines about the proof. "" when that is all
+    there is: the seat showed it opened the files and then said nothing about them."""
+    keys = [k for k in (_norm_quote(c.get("text", "")) for c in challenge or []) if k]
+    edge = " \t*_|:;,.-\u2013\u2014\"'()[]"
+    src = set(_norm_quote(ln.replace("`", "")).strip(edge) for ln in (source or "").splitlines()
+              if len(ln.strip()) >= 12)
+    out, echoed = [], []
+    for raw in (text or "").splitlines():
+        if raw.startswith("--- recovered from plan file "):
+            continue
+        ln = _norm_quote(raw.replace("`", ""))
+        if nonce:
+            ln = ln.replace(nonce.lower(), " ")
+        for k in keys:
+            k = _norm_quote(k.replace("`", ""))
+            ln = "" if len(ln) >= 12 and ln in k else ln.replace(k, " ").replace(k[:_PREFIX], " ")
+        ln = re.sub(r"[\w./\\-]+\.[a-z][a-z0-9]{0,5}\b(?::\d+(?:-\d+)?)?|\blines? \d+", " ", ln)
+        ln = ln.strip(edge)
+        if (not re.search(r"[^\W\d_]", ln) or _title(raw, ln)
+                or raw.rstrip(" *_").endswith(":") or _PROOF_TALK.match(ln)):
+            continue
+        (echoed if ln in src else out).append(raw.strip())
+    # ONE LINE OF THE BRIEF AND NOTHING ELSE can be the option it offered ("ACCEPT: safe to release").
+    if not out and len(echoed) == 1 and _OPTION.match(echoed[0]):
+        out = echoed
+    return "\n".join(out)
+
+
+def says_nothing(text, nonce=None, challenge=None, source=None):
+    """Why this answer holds no review, or None. Short answers are real answers ("Yes.", "No issues
+    found."): only one with nothing of its own, or a few words of narration, is refused."""
+    own = own_words(text, nonce, challenge, source)
+    if _ALL_CLEAR.search(own):          # its own words: a planted line can say "No issues found" too
+        return None
+    if not own:
+        return "it holds the proof of reading and nothing about the material: no finding and no all-clear"
+    # EVERY SENTENCE of it: "I'll start with the files. That branch never runs." and "Let me
+    # summarize: ... did not spot a wrong path" are reviews that open with narration.
+    if len(own.split()) >= 40:
+        return None
+    said = [p for p in re.split(r"(?<=[.!?:;])\s+|\n", own)
+            if own_words(p.rstrip(":"), nonce, challenge, source)]
+    if all(_only_narrates(p) for p in said) and not looks_like_review(own):
+        return "beyond the proof of reading it only says what it is about to do"
+    return None
+
+
 def strip_prompt_echo(text, prompt, min_run=40):
     """Remove verbatim chunks of OUR OWN prompt from the seat's output.
 
@@ -1030,6 +1123,18 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
             return declared_finish(declared, "it reproduced %d of %d planted quotes, which "
                                    "shows it opened files, not that it reviewed the brief"
                                    % (ch["matched"], ch["asked"]))
+        empty = says_nothing(text, nonce, challenge, source_text or prompt)
+        if empty:
+            # THE REVIEW MAY BE IN THE PLAN FILE, with only the proof on stdout: look there before
+            # refusing. Same rule as the recovery further down: the file carries this seat's token.
+            pf, body = (find_plan(text, started_at, plans_dir=plans_dir, nonce=nonce)
+                        if nonce and not out.get("plan_file") and
+                        (seat.get("plan_file_trap") or seat.get("cli") == "claude") else (None, None))
+            if not (pf and nonce.lower() in (body or "").lower()):
+                return finish(EMPTY, "no review: " + empty)
+            text = (text or "").rstrip() + _PLAN_MARK % pf + body
+            out.update(plan_file=pf, text=text, chars=len(text.strip()))
+            return proof_outranks(ch, text)
         # Shape is now an ANNOTATION, never a verdict. A human reads these; the gate does
         # not refuse on them, because refusing on shape is what produced the false reds.
         out["structured"] = looks_like_review(text)
@@ -1142,8 +1247,7 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
                     (nonce and nonce.lower() in body.lower())
                     or len(body.strip()) > out["chars"]):
                 out["plan_file"] = pf
-                out["text"] = (text or "").rstrip() + (
-                    "\n\n--- recovered from plan file %s ---\n" % pf) + body
+                out["text"] = (text or "").rstrip() + _PLAN_MARK % pf + body
                 out["chars"] = len(out["text"].strip())
                 text = out["text"]
                 # RE-SCORE THE CHALLENGE AGAINST THE RECOVERED BODY.
@@ -1322,6 +1426,9 @@ def classify(seat, stdout, stderr="", returncode=0, nonce=None, timed_out=False,
     declared = declared_coverage(text)
     if declared:
         return declared_finish(declared, "an answer that passed every other check")
+    empty = says_nothing(text, nonce, challenge, source_text or prompt)
+    if empty:
+        return finish(EMPTY, "no review: " + empty)
 
     out["proof"] = proof_label(ch, nonce, seat)
     out["repairable"] = False

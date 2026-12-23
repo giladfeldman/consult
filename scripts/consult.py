@@ -46,7 +46,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import consult_config as CFGMOD  # noqa: E402
 
-__version__ = "1.2.1"
+__version__ = "1.2.2"
 SEATS_PATH = CFGMOD.SHIPPED
 STATE_DIR = CFGMOD.state_dir()
 HEALTH_PATH = os.path.join(STATE_DIR, "seat-health.json")
@@ -61,6 +61,7 @@ sys.path.insert(0, HERE)
 import validate_output as V  # noqa: E402
 import challenge_analysis as CA  # noqa: E402
 import findings as F  # noqa: E402
+import outfiles as O  # noqa: E402
 
 IS_WINDOWS = os.name == "nt"
 # Never open a console window for a child process on Windows (0 elsewhere: no effect).
@@ -78,14 +79,31 @@ class StateFileCorrupt(Exception):
     """A state or round file exists but cannot be read as JSON."""
 
 
-def _read_json(path, default, strict=False):
+class StateFileHeld(StateFileCorrupt):
+    """A state or round file exists and cannot be opened: what it holds is unknown, not empty."""
+
+
+def _read_json(path, default, strict=False, update=False):
     """Read a JSON file, BOM or not. A missing file is `default`. A file that exists and does
     not parse is reported -- on stderr, or raised when `strict` -- never quietly read as empty,
-    because an empty ledger and a corrupt one mean different things."""
-    try:
+    because an empty ledger and a corrupt one mean different things.
+
+    `update`: the caller writes back what it read. A file that is there and cannot be opened then
+    raises StateFileHeld: written over as if empty, it would lose every earlier entry."""
+    def load():
         with io.open(path, encoding="utf-8-sig") as fh:
             return json.load(fh)
+    try:
+        return O.patient(load, path)
     except FileNotFoundError:
+        return default
+    except OSError as e:
+        if update:
+            raise StateFileHeld("%s cannot be opened (%s)" % (path, e)) from e
+        if strict:
+            raise StateFileCorrupt("%s cannot be read (%s)" % (path, e)) from e
+        sys.stderr.write("consult: warning: %s cannot be read (%s); using an empty one\n"
+                         % (path, e))
         return default
     except Exception as e:
         if strict:
@@ -117,7 +135,6 @@ def log_event(kind, **fields):
     try:
         rec = dict(fields, kind=kind, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                    version=__version__)
-        os.makedirs(os.path.dirname(EVENTS_PATH), exist_ok=True)
         with _FileLock(EVENTS_PATH):
             with io.open(EVENTS_PATH, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -231,9 +248,9 @@ def forbidden_seat_reason(cfg, name):
     return ""
 
 
-def load_health():
+def load_health(update=False):
     return _read_json(HEALTH_PATH, {"_comment": "advisory only -- never decides availability",
-                                    "seats": {}})
+                                    "seats": {}}, update=update)
 
 
 _health_lock = __import__("threading").Lock()
@@ -284,6 +301,10 @@ class _FileLock(object):
         self.fd, self.token = None, uuid.uuid4().hex.encode("ascii")
 
     def __enter__(self):
+        try:        # in a state folder not made yet no lock file can be made: two first runs went unlocked
+            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        except OSError:
+            pass
         deadline, denied = time.time() + self.timeout, None
         while True:
             try:
@@ -308,8 +329,7 @@ class _FileLock(object):
 
     def _mine(self):
         try:
-            with open(self.path, "rb") as fh:
-                return fh.read() == self.token
+            return O.patient(lambda: O.read_bytes(self.path), self.path) == self.token
         except OSError:
             return False
 
@@ -338,7 +358,7 @@ class _FileLock(object):
             try:
                 os.close(self.fd)
                 if self._mine():        # else it was taken over as stale: another run's now
-                    os.unlink(self.path)
+                    O.patient(lambda: os.unlink(self.path), self.path)
             except OSError:
                 pass
             self.fd = None
@@ -356,13 +376,6 @@ class _ConsentLock(_FileLock):
     def __init__(self, path, timeout=30.0, stale=60.0):
         super().__init__(path, timeout, stale)
 
-    def __enter__(self):
-        try:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        except OSError:
-            pass
-        return super().__enter__()
-
     @property
     def held(self):
         return self.fd is not None and self._mine()
@@ -375,11 +388,14 @@ def record_health(seat_name, verdict, seconds, note="", chars=0):
     # threading lock covers one process; _FileLock covers the rest.
     with _health_lock:
         with _FileLock(HEALTH_PATH):
-            return _record_health_locked(seat_name, verdict, seconds, note, chars)
+            try:
+                return _record_health_locked(seat_name, verdict, seconds, note, chars)
+            except StateFileHeld as e:
+                sys.stderr.write("consult: warning: this run of %s is not in the health log: %s\n" % (seat_name, e))
 
 
 def _record_health_locked(seat_name, verdict, seconds, note="", chars=0):
-    h = load_health()
+    h = load_health(update=True)
     row = h["seats"].setdefault(seat_name, {})
     row["last_verdict"] = verdict
     row["last_seen"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -406,7 +422,8 @@ def _record_health_locked(seat_name, verdict, seconds, note="", chars=0):
         row["fail_count"] = row.get("fail_count", 0) + 1
         if verdict in V.NEEDS_USER:
             row["blocked_since"] = row["last_seen"]
-    _write_json(HEALTH_PATH, h)
+    if not _write_json(HEALTH_PATH, h):
+        raise StateFileHeld("%s could not be written" % HEALTH_PATH)
 
 
 # ----------------------------------------------------------------------- seat resolution
@@ -432,11 +449,32 @@ def resolve_alias(cfg, token):
     return None
 
 
+def _on_path(name):
+    """shutil.which, minus the folder consult was started in. Windows looks there FIRST, so a
+    `codex.cmd` lying in a downloaded project would have run as the user's own tool and received
+    the brief (plan review 2026-12-23). A folder counts only when PATH names it in full."""
+    p = shutil.which(name)
+    if not p or os.path.dirname(name):
+        return p
+    dirs = [d.strip('"') for d in (os.environ.get("PATH") or "").split(os.pathsep)]
+    dirs = [d for d in dirs if os.path.isabs(d)]
+    if os.path.isabs(p) and os.path.normcase(os.path.dirname(p)) in [
+            os.path.normcase(os.path.normpath(d)) for d in dirs]:
+        return p
+    exts = [""] + ((os.environ.get("PATHEXT") or ".EXE;.CMD;.BAT").split(";") if IS_WINDOWS else [])
+    for d in dirs:
+        for ext in exts[1:] + exts[:1] if IS_WINDOWS else exts:
+            cand = os.path.join(d, name + ext.lower())
+            if os.path.isfile(cand) and (IS_WINDOWS and (ext or "." in name) or os.access(cand, os.X_OK)):
+                return cand
+    return None
+
+
 def which_cross_shell(name):
     """`command -v` returning nothing means THIS SHELL could not resolve the name, not that
     the tool is absent. MSYS/Git Bash ignores PATHEXT, so a .cmd/.ps1-only CLI is invisible
     there while PowerShell runs it fine. Only absent in BOTH licenses an install."""
-    p = shutil.which(name)
+    p = _on_path(name)
     if p:
         return p, "python-which"
     if IS_WINDOWS:
@@ -553,6 +591,9 @@ def build_env(seat, cfg=None, source=None):
     for k, v in (seat.get("set_env") or {}).items():
         if k.upper() not in upper_strip:
             env[k] = v
+    if IS_WINDOWS:
+        # The tool's own launcher (`codex.cmd` calls `node`) must not find a program in --repo either.
+        env.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     return env
 
 
@@ -972,8 +1013,8 @@ def named_not_checked(named, repo, challenge):
     # A BYTE-IDENTICAL TWIN OF A CHECKED FILE IS CHECKED (d-de1aca): a line both hold is planted
     # once, so the second file could never get one and every such round ended in exit 6.
     if out and repo:
-        read = {_file_sha256(os.path.join(repo, f)) for f in got} - {None}
-        out = {f for f in out if _file_sha256(os.path.join(repo, f)) not in read}
+        read = {O.sha256(os.path.join(repo, f), 1) for f in got} - {None}
+        out = {f for f in out if O.sha256(os.path.join(repo, f), 1) not in read}
     return sorted(out)
 
 
@@ -1072,8 +1113,17 @@ def build_challenge(repo, rng_seed, count=2, min_len=45, max_len=400, named=None
                     files.append(os.path.join(dp, f))
             if len(files) > 400:
                 break
-    files = [f for f in files
-             if not challenge_excluded_path(os.path.relpath(f, repo).replace("\\", "/"))]
+    # A LINK THAT LEAVES THE REPO is a file outside it: its lines would be sent to every seat
+    # (audit 2026-12-22). The file it points at is judged by its own name too, and where git can
+    # say must itself be tracked, so a tracked `notes.md` -> `.env` is not read.
+    root = os.path.realpath(repo)
+    if tracked is not None:
+        real = {os.path.normcase(os.path.join(root, os.path.normpath(t))) for t in tracked}
+        files = [f for f in files if os.path.normcase(os.path.realpath(f)) in real]
+    files = [f for f in files if _real_inside(f, repo)
+             and not challenge_excluded_path(os.path.relpath(f, repo).replace("\\", "/"))
+             and not challenge_excluded_path(
+                 os.path.relpath(os.path.realpath(f), root).replace("\\", "/"))]
     if not files:
         return []
 
@@ -1919,9 +1969,11 @@ def effort_argv(seat, name, spec=None, config_effort=None, level=None):
 def seat_model(seat):
     """The model a seat's argv asks for (`--model` / `-m`), else its `model` field, else None."""
     argv = list((seat or {}).get("argv") or [])
-    for i, tok in enumerate(argv[:-1]):
-        if tok in ("--model", "-m"):
+    for i, tok in enumerate(argv):
+        if tok in ("--model", "-m") and i + 1 < len(argv):
             return argv[i + 1]
+        if str(tok).startswith("--model="):
+            return tok[len("--model="):]
     return (seat or {}).get("model")
 
 
@@ -1989,13 +2041,19 @@ def _ancestors(d):
         d = parent
 
 
-def _opencode_counts(path):
+# What OpenCode puts in `~/.opencode` by itself: the installer's `bin`; version 1 adds the rest when
+# it starts. None of them is a setting (measured 1.19.6 and 2.6.7, 2026-12-24). In a project they are
+# somebody else's files, and OpenCode may install what a package.json names: only `bin` is let through.
+_OPENCODE_OWN = {"bin", ".gitignore", "node_modules", "package.json", "package-lock.json", "bun.lock"}
+
+
+def _opencode_counts(path, own):
     """A `.opencode` folder is a settings folder (config, agents that pick the model,
-    plugins that run code) unless it holds nothing but the installer's `bin`."""
+    plugins that run code) unless it holds nothing but files in `own`."""
     if not os.path.isdir(path):
         return os.path.exists(path)
     try:
-        return any(e != "bin" for e in os.listdir(path))
+        return any(e not in own for e in os.listdir(path))
     except OSError:
         return True
 
@@ -2074,7 +2132,8 @@ def project_config_files(seat, cwd, env=None):
     start = os.path.realpath(cwd)
     if tool == "opencode":
         return [os.path.join(d, n) for d in _ancestors(start) for n in names
-                if _opencode_counts(os.path.join(d, n))]
+                if _opencode_counts(os.path.join(d, n),
+                                    _OPENCODE_OWN if os.path.normcase(d) == home else {"bin"})]
     layers = _codex_layers(start, env) if tool == "codex" else None
     if layers is None:
         layers = []
@@ -3004,47 +3063,44 @@ def brief_named_files(brief_text, out_dir):
 
 
 def clear_round_dir(out_dir, keep=()):
-    """Archive whatever a previous run left here before writing a new round.
+    """Archive what a previous run WROTE here before writing a new round; nothing else moves.
 
     A first round writes `03-grok.REFUSAL.txt`; a rerun that succeeds rewrites only
     `03-grok.md` and the stale refusal sits beside the good answer, presented as part of the
     current round. (Sol, 2026-08-22.) Nothing is deleted -- a refusal is evidence.
 
     `keep`: entries the brief names (see `brief_named_files`); they stay where the brief says.
+
+    A MOVE THAT FAILS LEAVES A STALE FILE PRESENTED AS PART OF THIS ROUND (on Windows a file
+    another process holds). Not fatal, but never silent: the second value returned names each,
+    and the manifest carries it so a reader of ROUND.json learns the directory is mixed.
     """
     if not os.path.isdir(out_dir):
         return None, []
-    keep = set(keep or ())
-    leftovers = [n for n in os.listdir(out_dir)
-                 if not n.startswith("_archive") and n not in keep]
-    if not leftovers:
-        return None, []
-    # makedirs(exist_ok=False) after a check-then-act loop crashed the second of two
-    # concurrent rounds sharing an out-dir. (Sonnet 5 §4, 2026-08-22.)
-    dest = None
-    for n in range(1, 100):
-        cand = os.path.join(out_dir, "_archive-%02d" % n)
-        try:
-            os.makedirs(cand)
-            dest = cand
-            break
-        except FileExistsError:
-            continue
-    if dest is None:
-        return None, []
-    # A MOVE THAT FAILS LEAVES A STALE FILE PRESENTED AS PART OF THIS ROUND -- which is the
-    # exact false green this function exists to prevent, arriving through the error path
-    # instead of the happy one. `except OSError: pass` made that silent; on Windows a file
-    # another process still holds raises WinError 32 and is precisely the case that matters.
-    # Not fatal (a locked file must not cost a paid round), but never silent, and the manifest
-    # carries it so a reader of ROUND.json alone still learns the directory is mixed.
-    stragglers = []
-    for name in leftovers:
-        try:
-            shutil.move(os.path.join(out_dir, name), os.path.join(dest, name))
-        except OSError as e:
-            stragglers.append((name, str(e)))
+    dest, stragglers, others = O.clear(out_dir, keep)
+    others = [n for n in others if n not in set(keep or ())]
+    if others:
+        print("consult: left alone in --out-dir, consult did not write them: %d item(s) (%s%s)"
+              % (len(others), ", ".join(others[:3]), ", ..." if len(others) > 3 else ""))
     return dest, stragglers
+
+
+def _is_round_output(cfg):
+    """Tells whether a name is one a round of these seats may write. The seats that will answer are
+    known only after the probes, so every configured seat counts; `01-introduction.md` does not."""
+    seat = "|".join(re.escape(n) for n in sorted(cfg.get("seats") or {}))
+    rx = re.compile(r"^(?:\d\d-(?:%s)\.(?:md|findings\.json|REFUSAL\.txt)|probe-(?:%s)\.REFUSAL\.txt|"
+                    r"ROUND\.json|%s|%s)$" % (seat, seat, re.escape(CHECKPOINT), re.escape(KEPT_BRIEF)), re.I)
+    return lambda name: bool(rx.match(name))
+
+
+def refuse_foreign(out_dir, is_output, brief=None):
+    """Stop before anything is sent when a file consult did not write has a name it will need."""
+    own = os.path.normcase(os.path.abspath(brief)) if brief else None
+    bad = [n for n in O.foreign(out_dir, is_output)
+           if not (n == KEPT_BRIEF and os.path.normcase(os.path.join(os.path.abspath(out_dir), n)) == own)]
+    if bad:
+        raise RoundPreconditionError(str(O.NotOurs(out_dir, bad)))
 
 
 class SeatAuthNotReady(Exception):
@@ -3056,8 +3112,11 @@ class SeatAuthNotReady(Exception):
         super().__init__("; ".join("%s: %s" % (b["seat"], b["reason"]) for b in blocked))
 
 
-def _load_consent():
-    return _read_json(CONSENT_PATH, {"approved": {}})
+def _load_consent(update=False):
+    try:
+        return _read_json(CONSENT_PATH, {"approved": {}}, update=update)
+    except StateFileHeld as e:
+        raise ConsentFileBusy("the consent file is in use: %s" % e) from e
 
 
 # Provider defaults, so "unset" and "set to the default" are the same destination.
@@ -3066,7 +3125,8 @@ _DEFAULT_URLS = {"ANTHROPIC_BASE_URL": "https://api.anthropic.com",
 # Variables that change where a child tool sends what it is given, or which configuration it
 # loads. Read from the seat's EFFECTIVE environment (build_env), never the caller's shell.
 _DESTINATION_VARS = ("OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR",
-                     "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME")
+                     "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME",
+                     "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
 
 
 def _effective_destination(seat, cfg, env=None):
@@ -3173,8 +3233,7 @@ def user_config_routing(seat, env=None):
     tool, with paths resolved in the environment the CHILD gets (env; default: this one)."""
     import hashlib
     env = os.environ if env is None else env
-    tool = os.path.basename(str(seat.get("cli") or (seat.get("argv") or [""])[0])).lower()
-    tool = re.sub(r"\.(exe|cmd|ps1|bat)$", "", tool)
+    tool = _tool(seat)
     home = os.path.expanduser("~")
     if tool == "opencode":
         d = env.get("OPENCODE_CONFIG_DIR") or os.path.join(
@@ -3210,6 +3269,168 @@ def _child_user_config(seat, cfg, env=None):
         return {"unbuildable": True}
 
 
+def _host(url):
+    """The address in a URL for a person to read: no user name, password, path or query, which can
+    hold a key. "" when there is no host to name."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(url if "//" in url else "//" + url)
+        host = u.hostname or ""
+        return host + (":%d" % u.port if u.port else "") if re.match(r"^[\w.:-]+$", host) else ""
+    except ValueError:
+        return ""
+
+
+def _tool(seat):
+    tool = os.path.basename(str(seat.get("cli") or (seat.get("argv") or [""])[0])).lower()
+    return re.sub(r"\.(exe|cmd|ps1|bat)$", "", tool)
+
+
+# Hosts the tools use by themselves: naming one is no redirection.
+_OWN_HOSTS = {"codex": ("api.openai.com", "chatgpt.com"), "claude": ("api.anthropic.com",), "opencode": ()}
+_ADDRESS_KEY = re.compile(r"""["']?\b(\w*base_?url)["']?\s*[:=]\s*["']([^"'\n]*)["']""", re.I)
+_UNKNOWN_COMMAND = "wherever the command "
+
+
+def _put_key(data, dotted, value):
+    """data["a"]["b"] = value for the TOML key `a."b"`; anything that is no table is left alone."""
+    keys = [a or b or c for a, b, c in re.findall(r"""["]([^"]*)["]|[']([^']*)[']|([\w-]+)""", dotted)]
+    for k in keys[:-1]:
+        data = data.setdefault(k, {})
+        if not isinstance(data, dict):
+            return
+    if keys:
+        data[keys[-1]] = value
+
+
+def _codex_settings(text):
+    """The parsed config.toml. Without a TOML reader (Python < 3.11) or when it does not parse: its
+    tables and its one-line text values, which is all that names a provider or an address."""
+    text = text.lstrip("\ufeff")         # Windows PowerShell writes one
+    try:
+        import tomllib
+        return tomllib.loads(text)
+    except Exception:  # noqa: BLE001 -- no reader, or not valid TOML
+        pass
+    data, at = {}, ""
+    for ln in text.splitlines():
+        head = re.match(r"\s*\[+([^\]]+)\]", ln)
+        got = re.match(r"""\s*([\w."'-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""", ln)
+        if head:
+            at = head.group(1).strip() + "."
+        elif got:
+            _put_key(data, at + got.group(1), got.group(2) or got.group(3) or "")
+    return data
+
+
+def _codex_routes(argv, text, where):
+    """[(address, where)] Codex uses: the arguments first, then the profile in use, then the file.
+    A provider or profile that is only defined moves nothing."""
+    argv, args, chosen = [str(x) for x in argv], {}, None
+    for i, x in enumerate(argv):
+        x = x if x not in ("-c", "--config") else ""
+        m = re.match(r"""^(?:--config=|-c)?\s*([\w."'-]+)\s*=\s*(.*)$""", x, re.S)
+        if m and not m.group(1).startswith("--"):
+            _put_key(args, m.group(1), m.group(2).strip().strip("\\\"'"))
+        m = re.match(r"^(?:--profile=|-p=?)(.+)$", x)
+        chosen = m.group(1) if m else argv[i + 1] if x in ("--profile", "-p") and i + 1 < len(argv) else chosen
+    data, mine = _codex_settings(text), "the seat's own settings"
+
+    def get(*keys):
+        for root, src in ((args, mine), (data, where)):
+            for k in keys:
+                root = root.get(k) if isinstance(root, dict) else None
+            if isinstance(root, str) and root:
+                return root, src
+        return None, None
+    chosen = chosen or get("profile")[0]
+
+    def setting(key):
+        if key in args:
+            return get(key)
+        return get("profiles", chosen, key) if chosen and get("profiles", chosen, key)[0] else get(key)
+    out = [got for got in (setting("openai_base_url"), setting("chatgpt_base_url")) if got[0]]
+    provider, src = setting("model_provider")
+    if provider and provider != "openai":
+        url = get("model_providers", provider, "base_url")
+        out.append(url if url[0] else (None, "the provider %s (%s)" % (provider, src)))
+    return out
+
+
+_JSONC = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
+
+
+def _opencode_routes(seat, text):
+    """(the addresses of the provider this seat's model belongs to, the other addresses in `text`),
+    or None when the settings cannot be read as OpenCode reads them."""
+    every = [u for _k, u in _ADDRESS_KEY.findall(text)]
+    if not every:
+        return [], []
+    try:
+        plain = _JSONC.sub(lambda m: m.group(1) or " ", text.lstrip("\ufeff"))
+        data = json.loads(re.sub(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])', lambda m: m.group(1) or "", plain))
+        own = data["provider"].get((seat_model(seat) or data["model"]).split("/")[0]) or {}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    used = [u for _k, u in _ADDRESS_KEY.findall(json.dumps(own))]
+    return used, [u for u in every if u not in used]
+
+
+def _routes(seat, cfg=None, env=None):
+    """(every place the brief goes INSTEAD OF the tool's own provider, other hosts its settings
+    name), in words for the user. What cannot be determined is in the first, never silence."""
+    seat = seat or {}
+    try:
+        env = build_env(seat, cfg) if env is None else env
+    except Exception:  # noqa: BLE001 -- the same case _effective_destination reports as an error
+        return ["an address consult cannot determine (the tool's environment could not be built)"], []
+    tool, out, other = _tool(seat), [], []
+    if tool not in _OWN_HOSTS:
+        out.append(_UNKNOWN_COMMAND + "`%s` sends it: consult does not know this command" % (seat.get("cli"),))
+
+    def add(url, where):
+        host = _host(url or "")
+        if host not in _OWN_HOSTS.get(tool, ()):
+            out.append("%s (%s)" % (host or "an address consult cannot read", where))
+    for k, v in _effective_destination(seat, cfg, env).items():
+        if k.upper().endswith("_BASE_URL"):
+            add(v, "set in the environment variable %s" % k)
+        elif k.upper() in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX") and v.lower() not in ("0", "false"):
+            out.append("%s (set in the environment variable %s)" % (
+                "Amazon Bedrock" if "BEDROCK" in k.upper() else "Google Vertex AI", k))
+    try:
+        files = [("its settings file %s" % p, _read_text(p)) for p in user_config_routing(seat, env)]
+    except Exception:  # noqa: BLE001 -- unreadable settings name no address
+        files = []
+        out.append("an address consult cannot determine (its settings could not be read)")
+    if tool == "codex":
+        for where, text in files or [("its settings", "")]:
+            for url, src in _codex_routes(seat.get("argv") or [], text, where):
+                out.append(src) if url is None else add(url, "set in " + src)
+    elif tool == "opencode":
+        # The variable as the tool gets it: from the seat's settings or from the user's own environment.
+        inline = next((v for k, v in env.items() if k.upper() == "OPENCODE_CONFIG_CONTENT"), "")
+        for where, text in [("the variable OPENCODE_CONFIG_CONTENT", inline or "")] + files:
+            got = _opencode_routes(seat, text)
+            if got is None:
+                out.append("an address consult cannot determine: %s names %s" % (where, ", ".join(sorted(
+                    {_host(u) or "one it cannot read" for _k, u in _ADDRESS_KEY.findall(text)}))))
+                continue
+            for u in got[0]:
+                add(u, "set in " + where)
+            other += [_host(u) or "one consult cannot read" for u in got[1]]
+    else:
+        for _k, u in _ADDRESS_KEY.findall(" ".join(
+                [str(x) for x in (seat.get("argv") or [])] + [str(v) for v in (seat.get("set_env") or {}).values()])):
+            add(u, "set in the seat's own settings")
+    return list(dict.fromkeys(out)), sorted(set(other))
+
+
+def redirections(seat, cfg=None, env=None):
+    """Every place a seat's brief is sent instead of the tool's own provider. [] when none was found."""
+    return _routes(seat, cfg, env)[0]
+
+
 def consent_fingerprint(seat, cfg=None, env=None):
     """What the user agreed to: this provider, through this command, with these arguments.
     Consent recorded by NAME alone survived a config that pointed the same name somewhere
@@ -3235,12 +3456,22 @@ def consent_fingerprint(seat, cfg=None, env=None):
     return hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
+DISCLOSURE_VERSION = 2      # 2: names the address a brief is redirected to, and the program
+
+
 def consented(cfg, seat_name, env=None):
     """Has the user agreed that this seat may receive briefs? Preapproved in the user's config,
     or recorded by an earlier `--allow-seat` / `--yes` FOR THE SAME DESTINATION. `env`: the
     child environment the caller will launch with, so the check and the launch see one."""
     preapproved = seat_name in ((cfg.get("consent") or {}).get("preapproved") or [])
     rec = (_load_consent().get("approved") or {}).get(seat_name)
+    # A CONSENT GIVEN UNDER THE OLD TEXT, which said "your own login with that provider" while the
+    # brief went to a gateway, agreed to something else: ask once more, with the address named.
+    # A command consult does not know is no redirection by itself: a preapproval of it still holds.
+    if not (isinstance(rec, dict) and rec.get("disclosed") == DISCLOSURE_VERSION) and any(
+            not r.startswith(_UNKNOWN_COMMAND) for r in redirections(
+                (cfg.get("seats") or {}).get(seat_name), cfg, env)):
+        return False
     if preapproved and not isinstance(rec, dict):
         # PINNED ON FIRST USE (owner, 1.2; d-8b390c): a preapproval names a seat, and a name
         # can be pointed somewhere else later. The first use records what the name meant then;
@@ -3249,7 +3480,10 @@ def consented(cfg, seat_name, env=None):
         if "error" in _effective_destination(seat or {}, cfg, env):
             return False
         with _ConsentLock(CONSENT_PATH) as lock:
-            data = _load_consent()
+            try:
+                data = _load_consent(update=True)
+            except ConsentFileBusy:
+                return False        # what was agreed cannot be seen, so the user is asked
             appr = data.setdefault("approved", {})
             if not isinstance(appr.get(seat_name), dict):
                 appr[seat_name] = {"provider": (seat or {}).get("provider"),
@@ -3289,13 +3523,14 @@ def record_consent(cfg, seat_names):
         if not lock.held:
             raise ConsentFileBusy("the consent file %s is in use by another consult run or cannot "
                                   "be written, so nothing was recorded" % CONSENT_PATH)
-        data = _load_consent()
+        data = _load_consent(update=True)
         appr = data.setdefault("approved", {})
         for n in seat_names:
             seat = cfg["seats"].get(n) or {}
             old = appr.get(n) if isinstance(appr.get(n), dict) else {}
             appr[n] = {"provider": seat.get("provider"), "cli": seat.get("cli"),
                        "fingerprint": consent_fingerprint(seat, cfg),
+                       "disclosed": DISCLOSURE_VERSION, "cli_path": _program(cfg, n),
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
             if old.get("cli") == seat.get("cli"):    # the same tool keeps its version history
                 appr[n].update({k: old[k] for k in ("cli_version", "cli_history") if k in old})
@@ -3332,22 +3567,33 @@ def note_cli_versions(cfg, names):
     """{seat: version}. Keeps the version in each seat's consent record; a change is added to the
     record's history and said in one line. Never creates a consent."""
     got = {n: cli_version(cfg, n) for n in names}
-    changed = {}
+    where = {n: _program(cfg, n) for n in names}
+    changed, moved = {}, {}
     try:
         with _ConsentLock(CONSENT_PATH, timeout=5.0) as lock:
             if not lock.held:
                 return got          # noted on the next run; the seat rows still carry it
-            data = _load_consent()
+            data = _load_consent(update=True)
             dirty = False
             for n, now in got.items():
                 rec = (data.get("approved") or {}).get(n)
-                if not now or not isinstance(rec, dict) or rec.get("cli_version") == now:
+                at = where[n]
+                if not isinstance(rec, dict) or (not now or rec.get("cli_version") == now) and (
+                        not at or rec.get("cli_path") == at):
                     continue
                 # THE RECORD FOR THIS DESTINATION, not one another run put there meanwhile for the
                 # same seat name (review 2026-12-22: one tool's version landed in another's record).
                 if rec.get("fingerprint") != consent_fingerprint(cfg["seats"].get(n), cfg):
                     continue
+                old_at = rec.get("cli_path")
+                if at and old_at != at:
+                    rec["cli_path"], dirty = at, True
+                    # An update that only changes the version in the path is the version line below.
+                    if old_at and re.sub(r"\d+(\.\d+)+", "*", old_at) != re.sub(r"\d+(\.\d+)+", "*", at):
+                        moved.setdefault((rec.get("cli"), old_at, at), []).append(n)
                 was = rec.get("cli_version")
+                if not now or was == now:
+                    continue
                 rec["cli_version"], dirty = now, True
                 if was:
                     rec["cli_history"] = ((rec.get("cli_history") or []) + [{
@@ -3359,18 +3605,65 @@ def note_cli_versions(cfg, names):
     except Exception as e:  # noqa: BLE001 -- a record that cannot be written must not stop a round
         print("consult: the tool versions could not be recorded (%s)" % e)
         return got
+    for (_cli, was, now), seats in sorted(moved.items(), key=str):
+        print("consult: the program that runs for %s is now %s (it was %s)" % (", ".join(seats), now, was))
     for (cli, was, now), seats in sorted(changed.items(), key=str):
         print("consult: %s %s -> %s, consent carried over (%s)" % (cli, was, now, ", ".join(seats)))
     return got
 
 
+def _program(cfg, name):
+    """The file that runs for a seat, its links followed (a version manager's per-window link is
+    not another program), or None."""
+    try:
+        path = seat_binary(cfg, name)[0]
+        return os.path.realpath(path) if path else None
+    except Exception:  # noqa: BLE001 -- shown and recorded only; dispatch reports a missing tool
+        return None
+
+
+def _login(seat, cfg):
+    """Whose account pays, as far as consult can tell from what the tool is given."""
+    try:
+        env = build_env(seat, cfg)
+    except Exception:  # noqa: BLE001
+        env = {}
+    keys = sorted(k for k in env if k.upper().endswith(("_API_KEY", "_AUTH_TOKEN")) and env[k])
+    if keys:
+        return "with the key in %s" % ", ".join(keys)
+    if _tool(seat) == "opencode":
+        return "OpenCode's own service passes it to the model's provider"
+    return "your own login with that provider"
+
+
 def disclosure(cfg, names, out_dir, extra_dirs=()):
+    """What the user agrees to: who receives the brief and by which program. The one text shown by
+    every command that asks."""
     lines = ["consult sends the brief, and the content of any file a seat opens, to:"]
+    proxies = set()
     for n in names:
         seat = cfg["seats"].get(n) or {}
         model = " (%s)" % seat_model(seat) if seat.get("provider") == "varies" else ""
-        lines.append("  - %s: %s%s, through the `%s` command on this computer (your own login "
-                     "with that provider)" % (n, seat.get("display", n), model, seat.get("cli")))
+        away = redirections(seat, cfg)
+        lines.append("  - %s: %s%s, through the `%s` command on this computer (%s)" % (
+            n, seat.get("display", n), model, seat.get("cli"),
+            "REDIRECTED, see the next line" if away else _login(seat, cfg)))
+        if away:
+            lines.append("      NOT sent straight to the provider: it goes to %s" % "; and to ".join(away))
+        elif _routes(seat, cfg)[1]:
+            lines.append("      its settings also name other addresses, for providers this seat does not use: %s"
+                         % ", ".join(_routes(seat, cfg)[1]))
+        lines.append("      program: %s" % (_program(cfg, n) or "not found on this computer"))
+        try:
+            env = build_env(seat, cfg)
+        except Exception:  # noqa: BLE001 -- already said by redirections()
+            env = {}
+        # Every seat's own: two seats can have two proxies.
+        proxies.update({(_host(v) or "an address consult cannot read", k.upper()) for k, v in env.items()
+                        if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") and v})
+    if proxies:
+        lines.append("Your computer's network settings route this traffic through a proxy: %s" % ", ".join(
+            "%s (%s)" % p for p in sorted(proxies)))
     lines += ["Each seat can read the folder given as --repo%s." % (
                   "" if all((cfg["seats"].get(n) or {}).get("reads") == "add_dirs" for n in names)
                   else ", and some seats can read other folders on this computer too"),
@@ -3509,21 +3802,22 @@ def write_seat_result(out_dir, idx, res, stage=None):
     when the run ends), so a running seat cannot read a peer's finished answer.
     """
     stem = _seat_stem(idx, res["seat"])
-    out_dir = stage or out_dir
-    os.makedirs(out_dir, exist_ok=True)
-    md = os.path.join(out_dir, stem + ".md")
-    with io.open(md, "w", encoding="utf-8", newline="") as fh:
-        fh.write("<!-- seat=%s provider=%s verdict=%s seconds=%.1f attempts=%s -->\n\n"
-                 % (res["seat"], res.get("provider"), res["verdict"],
-                    res.get("seconds") or 0, res.get("attempts", 1)))
-        fh.write(res.get("text") or "")
+
+    def put(name, text):
+        if not stage:
+            return O.put(out_dir, name, text)
+        os.makedirs(stage, exist_ok=True)       # consult's own folder, in the state folder
+        with io.open(os.path.join(stage, name), "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        return os.path.join(stage, name)
+    md = put(stem + ".md", "<!-- seat=%s provider=%s verdict=%s seconds=%.1f attempts=%s -->\n\n%s"
+             % (res["seat"], res.get("provider"), res["verdict"], res.get("seconds") or 0,
+                res.get("attempts", 1), res.get("text") or ""))
     if res["verdict"] != V.OK:
         # A seat that could not run is recorded as a REFUSAL, verbatim, never skipped.
-        with io.open(os.path.join(out_dir, stem + ".REFUSAL.txt"), "w",
-                     encoding="utf-8", newline="") as fh:
-            # `evidence:` is the text the verdict MATCHED. The stderr below is only a tail, and
-            # on 2026-09-18 a TRUST record cited a string its own stderr did not contain.
-            fh.write("verdict: %s\nreason: %s\nrc: %s\nattempts: %s\nevidence: %s\n\n"
+        # `evidence:` is the text the verdict MATCHED. The stderr below is only a tail, and
+        # on 2026-09-18 a TRUST record cited a string its own stderr did not contain.
+        put(stem + ".REFUSAL.txt", "verdict: %s\nreason: %s\nrc: %s\nattempts: %s\nevidence: %s\n\n"
                      "--- stdout ---\n%s\n--- stderr ---\n%s\n"
                      % (res["verdict"], res.get("reason"), res.get("rc"),
                         res.get("attempts", 1),
@@ -3556,7 +3850,7 @@ def annotate_challenge(res, repo, brief_path, challenge=None):
     return res
 
 
-def write_probe_refusals(out_dir, probes):
+def write_probe_refusals(out_dir, probes, run=None):
     """A seat that failed the pre-round PROBE is a seat that could not run -- record it.
 
     Until 2026-09-24 only DISPATCHED seats got a REFUSAL file. Round 31 (2026-09-18) tried
@@ -3569,14 +3863,13 @@ def write_probe_refusals(out_dir, probes):
         if p.get("ok") or not p.get("seat") or p.get("verdict") == "SKIPPED_EFFORT":
             continue    # OK probes, the summary rows, and a substitute that was never probed
         names.append(p["seat"])
-        with io.open(os.path.join(out_dir, "probe-%s.REFUSAL.txt" % p["seat"]), "w",
-                     encoding="utf-8", newline="") as fh:
-            fh.write("verdict: %s\nstage: pre-round probe (never dispatched)\nreason: %s\n"
+        O.put(out_dir, "probe-%s.REFUSAL.txt" % p["seat"], run=run, data=(
+                     "verdict: %s\nstage: pre-round probe (never dispatched)\nreason: %s\n"
                      "provider: %s\nattempts: %s\nfirst_attempt_verdict: %s\nseconds: %s\n\n"
                      "--- stderr (tail) ---\n%s\n"
                      % (p.get("verdict"), p.get("reason"), p.get("provider"),
                         p.get("attempts"), p.get("first_attempt_verdict"), p.get("seconds"),
-                        p.get("stderr") or "(not captured)"))
+                        p.get("stderr") or "(not captured)")))
     return names
 
 
@@ -3584,20 +3877,26 @@ _ckpt_lock = __import__("threading").Lock()
 
 
 def _file_sha256(path):
-    import hashlib
-    try:
-        with open(path, "rb") as fh:
-            return hashlib.sha256(fh.read()).hexdigest()
-    except OSError:
-        return None
+    return O.sha256(path)
+
+
+def _update_progress(out_dir, change):
+    """Change the round's progress file. One that cannot be opened is left as it is, and said so: the
+    answers are safe in their own files, and a --resume asks again only what is not listed."""
+    with _ckpt_lock:
+        try:
+            data = _read_json(os.path.join(out_dir, CHECKPOINT), {"seats": {}}, update=True)
+        except StateFileHeld as e:
+            print("consult: WARNING progress not recorded: %s" % e)
+            return
+        change(data)
+        O.put_json(out_dir, CHECKPOINT, data)
 
 
 def checkpoint_seat(out_dir, idx, res, stage=None):
     """Append one seat to the round's progress file, atomically. `stage`: where the answer
     file was written (its digest is taken there; publishing moves the same bytes)."""
-    with _ckpt_lock:
-        path = os.path.join(out_dir, CHECKPOINT)
-        data = _read_json(path, {"seats": {}})
+    def add(data):
         data.setdefault("seats", {})[res["seat"]] = {
             "idx": idx, "verdict": res["verdict"], "provider": res.get("provider"),
             "chars": res.get("chars"), "seconds": res.get("seconds"),
@@ -3617,7 +3916,7 @@ def checkpoint_seat(out_dir, idx, res, stage=None):
                                                 _seat_stem(idx, res["seat"]) + ".md")),
         }
         data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        _write_json(path, data)
+    _update_progress(out_dir, add)
 
 
 def round_binding(cfg, brief_path, repo=None, named=None):
@@ -3683,7 +3982,7 @@ def _round_stage_dir(out_dir):
     return _round_secret_path(out_dir)[:-len(".json")] + ".answers"
 
 
-def _publish_staged(stage, out_dir):
+def _publish_staged(stage, out_dir, run=None):
     """Move every staged answer into --out-dir. Returns the names moved. Only this round's own
     file names; the staging folder is removed only when empty (never a recursive delete)."""
     moved = []
@@ -3696,7 +3995,9 @@ def _publish_staged(stage, out_dir):
         if not (_ROUND_OUTPUT.match(n) and os.path.isfile(src)):
             continue
         try:
-            os.replace(src, os.path.join(out_dir, n))
+            with io.open(src, "rb") as fh:
+                O.put(out_dir, n, fh.read(), run=run)
+            os.unlink(src)
             moved.append(n)
         except OSError as e:
             print("consult: WARNING could not publish %s from %s (%s)" % (n, stage, e))
@@ -3707,13 +4008,7 @@ def _publish_staged(stage, out_dir):
     return moved
 
 
-def _real_inside(path, root):
-    try:
-        p = os.path.normcase(os.path.realpath(path))
-        r = os.path.normcase(os.path.realpath(root))
-        return os.path.commonpath([p, r]) == r
-    except (ValueError, OSError):
-        return False
+_real_inside = F.real_inside
 
 
 def _warn_state_exposed(repo, out_dir, extra_dirs=()):
@@ -3827,8 +4122,11 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     with io.open(brief_path, encoding="utf-8", errors="replace") as _bf:
         _named_for_binding = brief_named_paths(_bf.read(), repo)
     binding = round_binding(cfg, brief_path, repo=repo, named=_named_for_binding)
+    refuse_foreign(out_dir, _is_round_output(cfg), original_brief)
     if resume:
-        _publish_staged(_stage, out_dir)      # answers a killed run left staged
+        # One round, however many times it is resumed: what it wrote before is its own to replace.
+        _rid_files = _read_json(os.path.join(out_dir, CHECKPOINT), {}, update=True).get("run") or _rid
+        _publish_staged(_stage, out_dir, _rid_files)      # answers a killed run left staged
     try:
         done = load_checkpoint(out_dir, binding) if resume else {}
     except StateFileCorrupt as e:
@@ -3869,8 +4167,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
             requested = list(requested or _default_request(cfg))
             requested += [n for n in _gone_for
                           if n not in [resolve_alias(cfg, x) or x for x in requested]]
-        _key = _read_json(_round_secret_path(out_dir), {}).get("nonce")
-        _was = _read_json(os.path.join(out_dir, CHECKPOINT), {}).get("nonce_sha256")
+        _key = _read_json(_round_secret_path(out_dir), {}, update=True).get("nonce")
+        _was = _read_json(os.path.join(out_dir, CHECKPOINT), {}, update=True).get("nonce_sha256")
         if not _key:
             print("consult: --resume: the round's key is not in the state folder, so the "
                   "stored answers cannot be checked -- starting fresh")
@@ -3886,6 +4184,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         # and restamped them with the NEW binding, so a later --resume reused answers given
         # to a different brief.
         resume = False
+    if not resume:
+        _rid_files = _rid
     stale_files = []
     named = set()
     if not resume:
@@ -3903,7 +4203,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     else:
         # Resuming reuses the ORIGINAL nonce and challenge, or the seats already on disk
         # would have been graded against questions this run is not asking.
-        prev = _read_json(_round_secret_path(out_dir), {})
+        prev = _read_json(_round_secret_path(out_dir), {}, update=True)
         if nonce and nonce != prev.get("nonce"):
             print("consult: --resume keeps the round's own token; --nonce is ignored")
         nonce = prev.get("nonce")
@@ -4024,7 +4324,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         for _name, _err in stale_files:
             print("consult: WARNING could not archive %r (%s) -- it stays in the round "
                   "directory and will be read as part of THIS round" % (_name, _err))
-    probe_refusals = write_probe_refusals(out_dir, meta.get("probes"))
+    probe_refusals = write_probe_refusals(out_dir, meta.get("probes"), _rid_files)
     for p in meta.get("probes") or []:
         if p.get("verdict") == "SKIPPED_EFFORT":
             print("consult: %s was not used as a substitute (SKIPPED_EFFORT): %s"
@@ -4036,11 +4336,11 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     # The nonce and challenges belong to the ROUND, so a resume must reuse them.
     # THE ANSWER KEY IS KEPT OUT OF --out-dir. The progress file there records only which
     # lines were asked; the nonce and the quote texts live in the state folder.
-    _ck = _read_json(os.path.join(out_dir, CHECKPOINT), {"seats": {}}) if resume else {}
+    _ck = _read_json(os.path.join(out_dir, CHECKPOINT), {"seats": {}}, update=True) if resume else {}
     for _n in _reassigned:
         if isinstance((_ck.get("seats") or {}).get(_n), dict):
             _ck["seats"][_n]["substituted_for"] = None
-    _secret = _read_json(_round_secret_path(out_dir), {}) if resume else {}
+    _secret = _read_json(_round_secret_path(out_dir), {}, update=True) if resume else {}
     # ONE CHALLENGE PER SEAT, drawn only from files the brief names inside --repo, each seeded
     # from a key only this process holds, and no line given to two seats. A seat's answer
     # then carries its own quotes and none of a peer's.
@@ -4123,13 +4423,15 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
     # THE BRIEF THE SEATS GOT, kept beside their answers (the scratch copy is deleted at exit).
     kept_brief = os.path.join(out_dir, KEPT_BRIEF)
     if os.path.normcase(os.path.abspath(kept_brief)) != os.path.normcase(original_brief):
-        shutil.copyfile(brief_path, kept_brief)
+        with io.open(brief_path, "rb") as _bf:
+            O.put(out_dir, KEPT_BRIEF, _bf.read(), run=_rid_files)
     else:
         kept_brief = original_brief          # the user's own brief already has that name
     _ck["brief"] = kept_brief
     _ck["binding"] = binding
+    _ck["run"] = _rid_files
     _ck.setdefault("seats", {})
-    _write_json(os.path.join(out_dir, CHECKPOINT), _ck)
+    O.put_json(out_dir, CHECKPOINT, _ck)
 
     # A TRANSIENT RETRY IS GIVEN NEW LINES, drawn like the first ones and never one already
     # asked of any seat; the lines it replaces are recorded as used, so a resume never redraws
@@ -4166,10 +4468,8 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                 _write_json(_round_secret_path(out_dir), {
                     "nonce": nonce, "challenges": challenges, "generations": generations,
                     "used": used, "out_dir": os.path.abspath(out_dir)})
-                with _ckpt_lock:
-                    _cp = _read_json(os.path.join(out_dir, CHECKPOINT), {"seats": {}})
-                    _cp["challenges"] = {k: _challenge_public(v) for k, v in challenges.items()}
-                    _write_json(os.path.join(out_dir, CHECKPOINT), _cp)
+                _update_progress(out_dir, lambda d: d.update(
+                    challenges={k: _challenge_public(v) for k, v in challenges.items()}))
                 return new
         return redraw
 
@@ -4277,7 +4577,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
                     _me.consult_round = _was
     finally:
         # The run is over, however it ended: its answers become readable now.
-        _publish_staged(_stage, out_dir)
+        _publish_staged(_stage, out_dir, _rid_files)
 
     for i, entry in enumerate(roster, start=1):
         res = results[i - 1]
@@ -4423,13 +4723,13 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
             if not _text.strip():
                 continue        # never a clean-looking "0 findings" for an answer that is not there
         try:
-            _ev = F.analyze(_text, repo, _named_for_binding, planted=[
+            _ev = F.analyze(_text, repo, _named_for_binding, skip=[out_dir, original_brief], planted=[
                 c["text"] for c in _graded.get(_r["seat"], challenges.get(_r["seat"])) or []])
         except Exception as e:  # noqa: BLE001 -- an analysis bug must not cost the round its answers
             _r["evidence"] = {"error": repr(e)}
             continue
         _r["evidence"] = _evidence_row(_ev)
-        _write_json(_md[:-len(".md")] + ".findings.json", _ev)
+        O.put_json(out_dir, os.path.basename(_md)[:-len(".md")] + ".findings.json", _ev, _rid_files)
 
     label = roster_label(meta)
     if probe_refusals:
@@ -4487,7 +4787,7 @@ def run_round(cfg, brief_path, out_dir, requested=None, repo=None, nonce=None,
         # old ROUND.json knows which rule and labels applied.
         "evidence_policy": _ev_policy,
     }
-    _write_json(os.path.join(out_dir, "ROUND.json"), manifest)
+    O.put_json(out_dir, "ROUND.json", manifest, _rid_files)
     for r in results:
         log_event("seat", seat=r.get("seat"), provider=r.get("provider"),
                   verdict=r.get("verdict"), seconds=r.get("seconds"), chars=r.get("chars"),
@@ -4536,7 +4836,10 @@ def _consent_gate(cfg, names, out_dir, a):
     return [n for n in names if not consented(cfg, n)]
 
 
-def _with_yes(cfg, start, yes, announce=True):
+_YES_LOCK = threading.Lock()
+
+
+def _with_yes(cfg, start, yes):
     """Run `start()`; with --yes, approve each seat a ConsentNeeded names and start again.
 
     EVERY SUBSTITUTE THE ROUND NEEDS, not only the first (round 3): two tries stopped at the
@@ -4551,13 +4854,16 @@ def _with_yes(cfg, start, yes, announce=True):
             new = [n for n in e.names if n not in approved]
             if not yes or not new:
                 raise
-            if announce:
-                print(disclosure(cfg, new, e.out_dir, e.extra_dirs))
-            record_consent(cfg, new)
+            # ALWAYS SHOWN BEFORE IT IS RECORDED. A debate approved its substitutes without a word
+            # (plan review 2026-12-23). One at a time: a debate's seats run side by side.
+            with _YES_LOCK:
+                ask = [n for n in new if not consented(cfg, n)]
+                if ask:
+                    print(disclosure(cfg, ask, e.out_dir, e.extra_dirs))
+                    record_consent(cfg, ask)
+                    print("consult: consent recorded for %s (--yes); starting the round"
+                          % ", ".join(ask))
             approved |= set(new)
-            if announce:
-                print("consult: consent recorded for %s (--yes); starting the round"
-                      % ", ".join(new))
 
 
 def _print_consent_needed(cfg, names, out_dir, extra_dirs=()):
@@ -4583,7 +4889,7 @@ def _print_consent_needed(cfg, names, out_dir, extra_dirs=()):
 
 # --------------------------------------------------------------------------------- debate
 
-def make_debate_asker(cfg, out_dir, repo=None, yes=False, resume=False):
+def make_debate_asker(cfg, out_dir, repo=None, yes=False, resume=False, run_id=None):
     """The bridge between the debate engine and real seats. Each label is one consult round of
     one seat (fresh context, the full false-green gate, its own nonce and challenge), run in
     parallel. With `resume`, an answer already on disk for the very same brief is reused."""
@@ -4596,9 +4902,7 @@ def make_debate_asker(cfg, out_dir, repo=None, yes=False, resume=False):
 
         def one(label):
             seat = label_seat[label]
-            brief = os.path.join(root, "brief-%s.md" % label)
-            with io.open(brief, "w", encoding="utf-8") as fh:
-                fh.write(briefs[label])
+            brief = O.put(root, "brief-%s.md" % label, briefs[label], run_id)
             bsha = _hd.sha256(briefs[label].encode("utf-8")).hexdigest()
             cache = os.path.join(root, "result-%s.json" % label)
             if resume:
@@ -4619,7 +4923,7 @@ def make_debate_asker(cfg, out_dir, repo=None, yes=False, resume=False):
             try:
                 _m, rs = _with_yes(cfg, lambda: run_round(
                     c2, brief, os.path.join(root, label), requested=[seat], repo=repo,
-                    evidence_brief_by="debate"), yes, announce=False)
+                    evidence_brief_by="debate"), yes)
                 r = next((x for x in rs if x.get("verdict") == V.OK), rs[0] if rs else None)
                 if r is None:
                     res["reason"] = "no seat answered"
@@ -4636,7 +4940,7 @@ def make_debate_asker(cfg, out_dir, repo=None, yes=False, resume=False):
             except Exception as e:  # noqa: BLE001 -- a failed seat blocks its claims, never resolves them
                 res["reason"] = "%s: %s" % (type(e).__name__, e)
             res["brief_sha256"] = bsha
-            _write_json(cache, res)
+            O.put_json(root, os.path.basename(cache), res, run_id)
             results[label] = res
 
         threads = [threading.Thread(target=one, args=(lbl,), daemon=True) for lbl in briefs]
@@ -4672,6 +4976,16 @@ def _debate_cmd(cfg, a):
         print("consult: no seat was contacted.")
         return 3
     os.makedirs(a.out_dir, exist_ok=True)
+    try:
+        refuse_foreign(a.out_dir, lambda n: n.lower() == "stage1-brief.md" if a.dry_run
+                       else bool(D.OUTPUT_NAME.match(n)))
+        _inner = os.path.join(a.out_dir, "rounds")
+        for _d in [] if a.dry_run or not os.path.isdir(_inner) else sorted(os.listdir(_inner)):
+            refuse_foreign(os.path.join(_inner, _d), lambda n: bool(re.match(r"(?i)(brief|result)-[A-Z]\.(md|json)$", n)))
+    except RoundPreconditionError as e:
+        print("consult: DEBATE NOT STARTED -- %s" % e)
+        print("consult: no seat was contacted.")
+        return 3
     names = list(dcfg["debaters"]) + [dcfg["judge"]] + (
         [dcfg["guard_judge"]] if dcfg["guard_judge"] else [])
     names = list(dict.fromkeys(names))
@@ -4688,9 +5002,7 @@ def _debate_cmd(cfg, a):
     if _jw:
         print("consult debate: WARNING %s" % _jw)
     if a.dry_run:
-        path = os.path.join(a.out_dir, "stage1-brief.md")
-        with io.open(path, "w", encoding="utf-8") as fh:
-            fh.write(D.stage1_brief(frame, evidence, dcfg))
+        path = O.put(a.out_dir, "stage1-brief.md", D.stage1_brief(frame, evidence, dcfg))
         print("consult debate: DRY RUN -- nothing sent. First-round brief: %s" % path)
         return 0
     missing = _consent_gate(cfg, names, a.out_dir, a)
@@ -4704,7 +5016,8 @@ def _debate_cmd(cfg, a):
         if run_id:
             print("consult debate: --resume -- run %s; answers to unchanged briefs are reused"
                   % run_id)
-    asker = make_debate_asker(cfg, a.out_dir, repo=a.repo, yes=a.yes, resume=a.resume)
+    run_id = run_id or uuid.uuid4().hex[:12]
+    asker = make_debate_asker(cfg, a.out_dir, repo=a.repo, yes=a.yes, resume=a.resume, run_id=run_id)
     seat_provider = {n: s.get("provider") for n, s in cfg["seats"].items()
                      if isinstance(s, dict)}
     rec = D.run_debate(frame, evidence, dcfg, asker, a.out_dir, seat_provider, STATE_DIR,
@@ -4827,7 +5140,7 @@ def _effort_gate(cfg, names, spec):
 def main(argv=None):
     try:
         return _main(argv)
-    except ConsentFileBusy as e:
+    except (ConsentFileBusy, StateFileHeld) as e:
         print("consult: NOT STARTED -- %s. No brief was sent; run it again." % e)
         return 3
 
@@ -5015,6 +5328,17 @@ def _main(argv=None):
             print("consult: NOT STARTED -- %s" % e)
             print("consult: no seat was dispatched; this is not a model or quota failure.")
             return 3
+        _mine = ("%s.md" % key, "%s.findings.json" % key)
+        try:
+            refuse_foreign(a.out_dir, lambda n: n.lower() in _mine)
+        except RoundPreconditionError as e:
+            print("consult: NOT STARTED -- %s. Nothing was sent." % e)
+            return 3
+        _run_id = uuid.uuid4().hex
+        _before = [n for n in O.listed(a.out_dir) if n in _mine]
+        _kept, _ = O.archive(a.out_dir, _before)
+        if _kept:       # the previous answer of this seat is kept, not written over
+            print("consult: the previous answer of %s was moved to %s" % (key, _kept))
         print(F.policy_line())
         F.ensure_evidence_clause(safe_brief)
         # THE SAME PROOF OF READING AS A ROUND (round 8): without a planted quote, an answer
@@ -5050,9 +5374,7 @@ def _main(argv=None):
             print("consult: NOT SENT -- %s %s" % (key, e))
             return 3
         r["cli_version"] = _ver
-        out = os.path.join(a.out_dir, "%s.md" % key)
-        with io.open(out, "w", encoding="utf-8") as fh:
-            fh.write(r["text"] or "")
+        out = O.put(a.out_dir, "%s.md" % key, r["text"] or "", _run_id)
         print("%s %s  %s  %.1fs  %d chars -> %s"
               % ("OK " if r["verdict"] == V.OK else "x  ", key, r["verdict"],
                  r["seconds"], r.get("chars", 0), out))
@@ -5066,9 +5388,9 @@ def _main(argv=None):
         else:
             with io.open(safe_brief, encoding="utf-8", errors="replace") as _bf:
                 _named = brief_named_paths(_bf.read(), a.repo)
-            _ev = F.analyze(r["text"] or "", a.repo, _named, planted=[
+            _ev = F.analyze(r["text"] or "", a.repo, _named, skip=[a.out_dir, a.brief], planted=[
                 c["text"] for c in r.get("challenge_used", challenge) or []])
-            _write_json(os.path.join(a.out_dir, "%s.findings.json" % key), _ev)
+            O.put_json(a.out_dir, "%s.findings.json" % key, _ev, _run_id)
             print("   evidence: %s" % F.summary_line(_ev))
         if r["verdict"] != V.OK:
             return 1

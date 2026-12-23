@@ -165,7 +165,7 @@ def test_the_manifest_counts_every_seat_attempted_not_only_those_dispatched():
 def test_a_probe_refusal_from_a_previous_round_is_archived():
     d = tempfile.mkdtemp(prefix="consult-probe-arch-")
     try:
-        io.open(os.path.join(d, "probe-grok.REFUSAL.txt"), "w", encoding="utf-8").write("x")
+        C.write_probe_refusals(d, [{"seat": "grok", "verdict": "AUTH"}])
         assert C.brief_named_files("see probe-grok.REFUSAL.txt", d) == set()
         dest, _ = C.clear_round_dir(d)
         assert os.path.isfile(os.path.join(dest, "probe-grok.REFUSAL.txt"))

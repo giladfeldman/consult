@@ -29,7 +29,6 @@ Run: python -m pytest -q test_resume_merge_20260928.py     Mutations: bash mutat
 # still exists. The merge logic under test never looks at which seat it is.
 
 import io
-import json
 import os
 import shutil
 import sys
@@ -62,8 +61,7 @@ def _leave_what_a_round_leaves(out_dir, seats, nonce="CONSULT-A09929258A48"):
     for row in seats.values():
         if row.get("verdict") == V.OK and row.get("file"):
             path = os.path.join(out_dir, row["file"])
-            with io.open(path, "w", encoding="utf-8") as fh:
-                fh.write("answer\n")
+            C.O.put(out_dir, row["file"], "answer\n")
             row["sha256"] = C._file_sha256(path)   # what the round recorded it wrote
     C._write_json(C._round_secret_path(out_dir), {"nonce": nonce, "challenges": {}})
     # ...and its progress file names that key by hash (round 6: no hash, no reuse).
@@ -83,10 +81,9 @@ class _Round(object):
         with io.open(self.brief, "w", encoding="utf-8") as fh:
             fh.write("# brief\n\nreview the thing.\n")
         key = _leave_what_a_round_leaves(self.d, checkpoint)
-        with io.open(os.path.join(self.d, C.CHECKPOINT), "w", encoding="utf-8") as fh:
-            json.dump({"seats": checkpoint, "nonce": "CONSULT-A09929258A48", "nonce_sha256": key,
-                       "updated": "2026-09-28T05:30:29Z",
-                       "binding": C.round_binding(C.load_seats(), self.brief)}, fh)
+        C.O.put_json(self.d, C.CHECKPOINT, {
+            "seats": checkpoint, "nonce": "CONSULT-A09929258A48", "nonce_sha256": key,
+            "updated": "2026-09-28T05:30:29Z", "binding": C.round_binding(C.load_seats(), self.brief)})
 
     def run(self, requested):
         saved = (C.run_seat, C.build_challenge, C.probe, C.gateway_warning, C.record_health)

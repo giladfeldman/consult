@@ -101,10 +101,10 @@ def test_a_planted_line_cited_again_is_still_seen():
 
 @pytest.mark.parametrize("unit", ["b.py:4 ", "HIGH ", "a: ", "1. ", "> ", "Finding: ", "L9 ", "a/", "- a "])
 def test_the_flag_is_quick_on_a_long_line(unit):
-    t = time.time()
+    t = time.process_time()      # not the clock: a busy computer is no slow pattern
     F.analyze(ONE + "\n\n## Other findings\n" + unit * 16000, planted=["b.py:4"])
     F.analyze("## Verification\n\n" + unit * 16000 + "\n\n" + ONE, planted=["b.py:4"])
-    assert time.time() - t < 20
+    assert time.process_time() - t < 20
 
 
 def test_a_quoted_sample_with_its_own_fence_is_no_finding():
@@ -129,9 +129,9 @@ def test_no_fence_table_or_small_letter_hides_a_finding(rest):
 
 
 def test_the_flag_is_quick_on_many_places():
-    t = time.time()
+    t = time.process_time()      # not the clock: a busy computer is no slow pattern
     F.analyze("1. a.py:1 x\n" + "\n".join("b.py:%d" % i for i in range(2, 40002)))
-    assert time.time() - t < 20
+    assert time.process_time() - t < 20
 
 
 def test_evidence_and_fields_of_a_finding_are_not_another_finding():
@@ -196,10 +196,10 @@ def test_a_large_count_is_read_whole_or_not_at_all():
 
 
 def test_long_blanks_inside_many_lines_are_quick():
-    t = time.time()
+    t = time.process_time()      # not the clock: a busy computer is no slow pattern
     F.analyze(ONE + "\n\n## Appendix\n" + ("HIGH" + " " * 200 + "none" + " " * 200 + "x\n") * 100)
     F.analyze(ONE + "\n" + ("HIGH" + " " * 200 + "none" + " " * 200 + "x\n") * 100)
-    assert time.time() - t < 20
+    assert time.process_time() - t < 20
 
 
 # Checks of the r13 fix: where the counted items stand decides, not how a severity is written.

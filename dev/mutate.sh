@@ -38,8 +38,9 @@
 #   bash mutate.sh --challenge     # 1.2 challenge and answer-validation engine (CB1..CB30)
 #   bash mutate.sh --installers    # 1.2 installer rollback, no-merge move, agreement (IA1..IA16)
 #   bash mutate.sh --launchers     # 1.2 one launcher, drift consent, kept output, confirmed kill (LA1..LA9)
-#   bash mutate.sh --roundstate    # 1.2 consent, resume, round state, settings guard (RS1..RS24)
+#   bash mutate.sh --roundstate    # 1.2 consent, resume, round state, settings guard (RS1..RS32)
 #   bash mutate.sh --v121          # 1.2.1 student conditions, finding layouts, small debts, reviews (SC, FL, SD, RW, RX, RY, RZ, RU, RT, BS)
+#   bash mutate.sh --v122          # 1.2.2 own files, consent text, no review, paths and searches (OF, DS, NR, PS)
 #   bash mutate.sh --owner         # 1.2 owner decisions and explicit effort (OD1..OD11)
 #   bash mutate.sh --all
 #   bash mutate.sh M3 E1
@@ -75,10 +76,11 @@ case "${1:-}" in
   --challenge)  MUTANTS=(CB1 CB2 CB3 CB4 CB5 CB6 CB7 CB8 CB9 CB10 CB11 CB12 CB13 CB14 CB15 CB16 CB17 CB18 CB19 CB20 CB21 CB22 CB23 CB24 CB25 CB26 CB27 CB28 CB29 CB30) ;;
   --installers) MUTANTS=(IA1 IA2 IA3 IA4 IA5 IA6 IA7 IA8 IA9 IA10 IA11 IA12 IA13 IA14 IA15 IA16) ;;
   --launchers)  MUTANTS=(LA1 LA2 LA3 LA4 LA5 LA6 LA7 LA8 LA9) ;;
-  --roundstate) MUTANTS=(RS1 RS2 RS3 RS4 RS5 RS6 RS7 RS8 RS9 RS10 RS11 RS12 RS13 RS14 RS15 RS16 RS17 RS18 RS19 RS20 RS21 RS22 RS23 RS24) ;;
+  --roundstate) MUTANTS=(RS1 RS2 RS3 RS4 RS5 RS6 RS7 RS8 RS9 RS10 RS11 RS12 RS13 RS14 RS15 RS16 RS17 RS18 RS19 RS20 RS21 RS22 RS23 RS24 RS25 RS26 RS27 RS28 RS29 RS30 RS31 RS32) ;;
   --owner)      MUTANTS=(OD1 OD2 OD3 OD4 OD5 OD6 OD7 OD8 OD9 OD10 OD11) ;;
   --v121)       MUTANTS=(SC1 SC2 SC3 SC4 SC5 FL1 FL2 FL3 SD1 SD2 SD3 SD4 SD5 SD6 SD7 SD8 RW1 RW2 RW3 RW4 RW5 RW6 RW7 RW8 RW9 RW10 RW11 RW12 RW13 RW14 RW15 RW16 RX1 RX2 RX3 RX4 RX5 RX6 RX7 RX8 RX9 RX10 RX11 RX12 RX13 RX14 RX15 RX16 RX17 RX18 RX19 RX20 RX21 RX22 RX23 RX24 RX25 RX26 RX27 RX28 RX29 RX30 RX31 RX32 RX33 RX34 RY1 RY2 RY3 RY4 RY5 RY6 RY7 RY8 RY9 RY10 RY11 RY12 RY13 RY14 RY15 RZ1 RZ2 RZ3 RZ4 RZ5 RZ6 RZ7 RZ8 RZ9 RZ10 RZ11 RZ12 RU1 RU2 RU3 RU4 RU5 RU6 RU7 RU8 RU9 RU10 RU11 RU12 RU13 RU14 RU15 RU16 RT1 RT2 RT3 RT4 RT5 RT6 RT7 RT8 RT9 BS1 BS2 BS3 BS4 BS5 BS6 BS7 BS8 BS9 BS10 BS11 BS12 BS13 BS14 BS15 BS16 BS17 BS18 BS19 BS20 BS21 BS22 BS23 BS24 BS25 BS26 BS27 BS28 BS29 BS30 BS31 BS32 BS33 BS34 BS35 BS36 BS37) ;;
-  --all)    MUTANTS=(M1 M2 M3 M4 M5 M6 E1 E2 E3 E4 E5 R1 R2 R3 R4 R5 R6 S1 S2 S3 S4 T1 T2 T3 T4 U1 U2 U3 U4 U5 U6 U7 U8 V1 V2 V3 V4 W1 W2 W3 W4 W5 W6 X1 X2 X3 X4 Z1 Z2 Z3 Z4 Z5 Z6 Z7 N1 N2 N3 N4 A1 A2 A3 A4 A5 D1 D2 D3 D4 D5 D6 D7 D8 K1 K2 K3 K4 K5 F1 F2 F3 F4 F5 F6 H1 H2 H3 H4 H5 H6 H7 H8 H9 H10 H11 H12 H13 H14 H15 J1 J2 J3 J4 J5 J6 J7 J8 J9 J10 J11 J12 J13 J14 J15 J16 J17 J18 J19 P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 P11 P12 P13 P14 P15 P16 Q1 Q2 Q3 Q4 Q5 Q6 Q7 Q8 Q9 Q10 Q11 Q12 Q13 Q14 Q15 Q16 Q17 Q18 Q19 Q20 G1 G2 G3 G4 G5 G6 G7 G8 G9 G10 G11 G12 G13 G14 G15 B1 B2 B3 B4 B5 Y1 Y2 Y3 Y4 Y5 Y6 Y7 L1 L2 L3 L4 L5 L6 L7 L8 L9 L10 L11 L12 L13 L14 L15 L16 L17 L18 L19 L20 L21 L22 L23 L24 L25 L26 L27 L28 L29 L30 L31 L32 L33 L34 L35 L36 L37 L38 L39 L40 C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11 C12 C13 C14 C15 C16 C17 C18 C19 C20 C21 C22 C23 C24 C25 C26 C27 C28 C29 EV1 EV2 EV3 EV4 EV5 EV6 EV7 EV8 EV9 EV10 EV11 EV12 EV13 DV1 DV2 DV3 DV4 DV5 DV6 DV7 DV8 O1 O2 I1 I2 CB1 CB2 CB3 CB4 CB5 CB6 CB7 CB8 CB9 CB10 CB11 CB12 CB13 CB14 CB15 CB16 CB17 CB18 CB19 CB20 CB21 CB22 CB23 CB24 CB25 CB26 CB27 CB28 CB29 CB30 MS1 MS2 MS3 QC1 QC2 IA1 IA2 IA3 IA4 IA5 IA6 IA7 IA8 IA9 IA10 IA11 IA12 IA13 IA14 IA15 IA16 LA1 LA2 LA3 LA4 LA5 LA6 LA7 LA8 LA9 SA1 SA2 SA3 SA4 DF1 RS1 RS2 RS3 RS4 RS5 RS6 RS7 RS8 RS9 RS10 RS11 RS12 RS13 RS14 RS15 RS16 RS17 RS18 RS19 RS20 RS21 RS22 RS23 RS24 OD1 OD2 OD3 OD4 OD5 OD6 OD7 OD8 OD9 OD10 OD11 RV1 RV2 RV3 RV4 RV5 RV6 RV7 RV8 RV9 RV10 SC1 SC2 SC3 SC4 SC5 FL1 FL2 FL3 SD1 SD2 SD3 SD4 SD5 SD6 SD7 SD8 RW1 RW2 RW3 RW4 RW5 RW6 RW7 RW8 RW9 RW10 RW11 RW12 RW13 RW14 RW15 RW16 RX1 RX2 RX3 RX4 RX5 RX6 RX7 RX8 RX9 RX10 RX11 RX12 RX13 RX14 RX15 RX16 RX17 RX18 RX19 RX20 RX21 RX22 RX23 RX24 RX25 RX26 RX27 RX28 RX29 RX30 RX31 RX32 RX33 RX34 RY1 RY2 RY3 RY4 RY5 RY6 RY7 RY8 RY9 RY10 RY11 RY12 RY13 RY14 RY15 RZ1 RZ2 RZ3 RZ4 RZ5 RZ6 RZ7 RZ8 RZ9 RZ10 RZ11 RZ12 RU1 RU2 RU3 RU4 RU5 RU6 RU7 RU8 RU9 RU10 RU11 RU12 RU13 RU14 RU15 RU16 RT1 RT2 RT3 RT4 RT5 RT6 RT7 RT8 RT9 BS1 BS2 BS3 BS4 BS5 BS6 BS7 BS8 BS9 BS10 BS11 BS12 BS13 BS14 BS15 BS16 BS17 BS18 BS19 BS20 BS21 BS22 BS23 BS24 BS25 BS26 BS27 BS28 BS29 BS30 BS31 BS32 BS33 BS34 BS35 BS36 BS37) ;;
+  --v122)       MUTANTS=(OF1 OF2 OF3 OF4 OF5 OF6 OF7 OF8 OF9 OF10 OF11 OF12 OF13 OF14 DS1 DS2 DS3 DS4 DS5 DS6 DS7 DS8 DS9 DS10 DS11 DS12 DS13 DS14 NR1 NR2 NR3 NR4 NR5 NR6 NR7 NR8 NR9 PS1 PS2 PS3 PS4 PS5 PS6 PS7 PS8 PS9 PS10 PS11 PS12 PS13 PS14 PS15 PS16 PS17 OF15 OF16 OF17 DS15 DS16 DS17 DS18 DS19 DS20 DS21 NR10 NR11 NR12 NR13 PS18 PS19 PS20 PS21 PS22 PS23 PS24 PS25 NR14 NR15 NR16 PS26 PS27 PS28 OF18 OF19 DS22 DS23 DS24) ;;
+  --all)    MUTANTS=(M1 M2 M3 M4 M5 M6 E1 E2 E3 E4 E5 R1 R2 R3 R4 R5 R6 S1 S2 S3 S4 T1 T2 T3 T4 U1 U2 U3 U4 U5 U6 U7 U8 V1 V2 V3 V4 W1 W2 W3 W4 W5 W6 X1 X2 X3 X4 Z1 Z2 Z3 Z4 Z5 Z6 Z7 N1 N2 N3 N4 A1 A2 A3 A4 A5 D1 D2 D3 D4 D5 D6 D7 D8 K1 K2 K3 K4 K5 F1 F2 F3 F4 F5 F6 H1 H2 H3 H4 H5 H6 H7 H8 H9 H10 H11 H12 H13 H14 H15 J1 J2 J3 J4 J5 J6 J7 J8 J9 J10 J11 J12 J13 J14 J15 J16 J17 J18 J19 P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 P11 P12 P13 P14 P15 P16 Q1 Q2 Q3 Q4 Q5 Q6 Q7 Q8 Q9 Q10 Q11 Q12 Q13 Q14 Q15 Q16 Q17 Q18 Q19 Q20 G1 G2 G3 G4 G5 G6 G7 G8 G9 G10 G11 G12 G13 G14 G15 B1 B2 B3 B4 B5 Y1 Y2 Y3 Y4 Y5 Y6 Y7 L1 L2 L3 L4 L5 L6 L7 L8 L9 L10 L11 L12 L13 L14 L15 L16 L17 L18 L19 L20 L21 L22 L23 L24 L25 L26 L27 L28 L29 L30 L31 L32 L33 L34 L35 L36 L37 L38 L39 L40 C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11 C12 C13 C14 C15 C16 C17 C18 C19 C20 C21 C22 C23 C24 C25 C26 C27 C28 C29 EV1 EV2 EV3 EV4 EV5 EV6 EV7 EV8 EV9 EV10 EV11 EV12 EV13 DV1 DV2 DV3 DV4 DV5 DV6 DV7 DV8 O1 O2 I1 I2 CB1 CB2 CB3 CB4 CB5 CB6 CB7 CB8 CB9 CB10 CB11 CB12 CB13 CB14 CB15 CB16 CB17 CB18 CB19 CB20 CB21 CB22 CB23 CB24 CB25 CB26 CB27 CB28 CB29 CB30 MS1 MS2 MS3 QC1 QC2 IA1 IA2 IA3 IA4 IA5 IA6 IA7 IA8 IA9 IA10 IA11 IA12 IA13 IA14 IA15 IA16 LA1 LA2 LA3 LA4 LA5 LA6 LA7 LA8 LA9 SA1 SA2 SA3 SA4 DF1 RS1 RS2 RS3 RS4 RS5 RS6 RS7 RS8 RS9 RS10 RS11 RS12 RS13 RS14 RS15 RS16 RS17 RS18 RS19 RS20 RS21 RS22 RS23 RS24 RS25 RS26 RS27 RS28 RS29 RS30 RS31 RS32 OD1 OD2 OD3 OD4 OD5 OD6 OD7 OD8 OD9 OD10 OD11 RV1 RV2 RV3 RV4 RV5 RV6 RV7 RV8 RV9 RV10 SC1 SC2 SC3 SC4 SC5 FL1 FL2 FL3 SD1 SD2 SD3 SD4 SD5 SD6 SD7 SD8 RW1 RW2 RW3 RW4 RW5 RW6 RW7 RW8 RW9 RW10 RW11 RW12 RW13 RW14 RW15 RW16 RX1 RX2 RX3 RX4 RX5 RX6 RX7 RX8 RX9 RX10 RX11 RX12 RX13 RX14 RX15 RX16 RX17 RX18 RX19 RX20 RX21 RX22 RX23 RX24 RX25 RX26 RX27 RX28 RX29 RX30 RX31 RX32 RX33 RX34 RY1 RY2 RY3 RY4 RY5 RY6 RY7 RY8 RY9 RY10 RY11 RY12 RY13 RY14 RY15 RZ1 RZ2 RZ3 RZ4 RZ5 RZ6 RZ7 RZ8 RZ9 RZ10 RZ11 RZ12 RU1 RU2 RU3 RU4 RU5 RU6 RU7 RU8 RU9 RU10 RU11 RU12 RU13 RU14 RU15 RU16 RT1 RT2 RT3 RT4 RT5 RT6 RT7 RT8 RT9 BS1 BS2 BS3 BS4 BS5 BS6 BS7 BS8 BS9 BS10 BS11 BS12 BS13 BS14 BS15 BS16 BS17 BS18 BS19 BS20 BS21 BS22 BS23 BS24 BS25 BS26 BS27 BS28 BS29 BS30 BS31 BS32 BS33 BS34 BS35 BS36 BS37 OF1 OF2 OF3 OF4 OF5 OF6 OF7 OF8 OF9 OF10 OF11 OF12 OF13 OF14 DS1 DS2 DS3 DS4 DS5 DS6 DS7 DS8 DS9 DS10 DS11 DS12 DS13 DS14 NR1 NR2 NR3 NR4 NR5 NR6 NR7 NR8 NR9 PS1 PS2 PS3 PS4 PS5 PS6 PS7 PS8 PS9 PS10 PS11 PS12 PS13 PS14 PS15 PS16 PS17 OF15 OF16 OF17 DS15 DS16 DS17 DS18 DS19 DS20 DS21 NR10 NR11 NR12 NR13 PS18 PS19 PS20 PS21 PS22 PS23 PS24 PS25 NR14 NR15 NR16 PS26 PS27 PS28 OF18 OF19 DS22 DS23 DS24) ;;
   "")       MUTANTS=(M1 M2 M3 M4 M5 M6) ;;
   *)        MUTANTS=("$@") ;;
 esac
@@ -150,7 +152,8 @@ for m in "${MUTANTS[@]}"; do
   # The whole shipped tree, not only for the installer suites: a suite that reads SKILL.md or runs
   # an installer fails in a copy without it, and that failure looked like a caught mutation.
   cp "$ROOT"/install.sh "$ROOT"/install.ps1 "$ROOT"/SKILL.md "$ROOT"/README.md "$ROOT"/LICENSE "$ROOT"/CHANGELOG.md "$d/" &&
-      cp -R "$ROOT"/references "$ROOT"/examples "$d/" ||
+      cp -R "$ROOT"/references "$ROOT"/examples "$d/" &&
+      mkdir -p "$d/dev" && cp "$ROOT"/dev/mutate.sh "$ROOT"/dev/_mutate_apply.py "$d/dev/" ||
       { echo "$m -> copy of the installers into scratch failed"; rc_total=1; rm -rf "$d"; continue; }
   # THE UNMUTATED COPY MUST IMPORT. A module missing from the copy makes every suite die on
   # ImportError, which would report every mutant "caught" while nothing was tested.
@@ -161,6 +164,13 @@ for m in "${MUTANTS[@]}"; do
   fi
   case "$m" in
     SA*)       suite="test_shim_args_stdin_20261219.py"; target="scripts/consult.py" ;;
+    OF3|OF4|OF5|OF6|OF7|OF8|OF9|OF15|OF19) suite="test_only_own_files_20261223.py"; target="scripts/outfiles.py" ;;
+    OF12)      suite="test_only_own_files_20261223.py"; target="scripts/debate.py" ;;
+    OF*)       suite="test_only_own_files_20261223.py"; target="scripts/consult.py" ;;
+    DS*)       suite="test_disclosure_20261223.py"; target="scripts/consult.py" ;;
+    NR*)       suite="test_no_review_20261223.py"; target="scripts/validate_output.py" ;;
+    PS14|PS15) suite="test_paths_and_searches_20261223.py"; target="scripts/consult.py" ;;
+    PS*)       suite="test_paths_and_searches_20261223.py"; target="scripts/findings.py" ;;
     DF1)       suite="test_drift_forbidden_20261219.py"; target="scripts/model_drift.py" ;;
     # IA*/LA* come first: a shell case takes the first match, and I*) / L*) below would take them.
     IA9|IA10|IA11|IA12|IA13|IA14|IA15) suite="test_install_hardening_20261219.py"; target="install.ps1" ;;
@@ -170,6 +180,7 @@ for m in "${MUTANTS[@]}"; do
     MS*)       suite="test_model_drift_skip_20261219.py"; target="scripts/model_drift.py" ;;
     QC1)       suite="test_quote_code_span_20261219.py"; target="scripts/findings.py" ;;
     QC2)       suite="test_quote_code_span_20261219.py"; target="scripts/debate.py" ;;
+    EV2)       suite="test_paths_and_searches_20261223.py"; target="scripts/findings.py" ;;
     EV6|EV8|EV9) suite="test_evidence_rule_v2_20261219.py"; target="scripts/consult.py" ;;
     EV7)       suite="test_evidence_rule_v2_20261219.py"; target="scripts/consult_config.py" ;;
     EV10)      suite="test_findings_evidence_20261218.py"; target="scripts/consult.py" ;;
@@ -210,6 +221,7 @@ for m in "${MUTANTS[@]}"; do
     OD*)       suite="test_owner_decisions_20261219.py"; target="scripts/consult.py" ;;
     O*)        suite="test_job_kill_20261218.py"; target="scripts/consult.py" ;;
     I*)        suite="test_brief_echo_20261218.py"; target="scripts/validate_output.py" ;;
+    RS25|RS27) suite="test_round_state_20261219.py"; target="scripts/outfiles.py" ;;
     RS*)       suite="test_round_state_20261219.py"; target="scripts/consult.py" ;;
     R2|R3)     suite="test_round_20260822.py";  target="scripts/consult.py" ;;
     R*)        suite="test_round_20260822.py";  target="scripts/validate_output.py" ;;
@@ -264,7 +276,9 @@ for m in "${MUTANTS[@]}"; do
   # above) that is its own result, never a pass.
   ( cd "$d" && limited "$LIMIT" "$PY" -m pytest -q -p no:cacheprovider "tests/$suite" > run.log 2>&1 )
   ran=$?
-  last="$(tail -1 "$d/run.log")"
+  # The summary line, wherever it is: a warning printed at exit can come after it.
+  last="$(grep -E "^=* ?[0-9]+ (failed|passed|error|skipped)" "$d/run.log" | tail -1)"
+  [ -n "$last" ] || last="$(tail -1 "$d/run.log")"
   [ "$ran" = 124 ] || [ "$ran" = 137 ] && last="caught by time limit ($LIMIT s)"
   case "$last" in
     "caught by time limit"*) n="$last" ;;

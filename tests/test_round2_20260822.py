@@ -338,7 +338,7 @@ def test_clear_round_dir_survives_a_concurrent_archive():
     """SONNET §4. `os.makedirs(dest)` after a check-then-act loop, with no exist_ok and no
     except: two rounds against one out-dir could compute the same n and crash one of them."""
     d = tempfile.mkdtemp(prefix="consult-round2-")
-    io.open(os.path.join(d, "01-sonnet.md"), "w", encoding="utf-8").write("x")
+    C.O.put(d, "01-sonnet.md", "x")
     os.makedirs(os.path.join(d, "_archive-01"))       # the name it would pick first
     C.clear_round_dir(d)                              # must not raise
     assert not os.path.exists(os.path.join(d, "01-sonnet.md"))

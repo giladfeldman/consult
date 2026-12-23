@@ -65,8 +65,9 @@ def test_long_lines_are_analysed_in_time():
             "for lead in ('1. Check the value: ', 'findings: 0', 'Finding: none', '1. a.py:3 x\\n', 'HIGH',\n"
             "             '1. a.py:3 x\\nSearched: \"x = 1\" in a', '## Findings', '1. a.py:3 x\\nCheck:', 'No issues', 'None'):\n"
             "    for unit in ('a', '.', '_', '*', '`', ' ', '\\xa0', '* ', '_*', 'a.', '-', '1', '/'):\n"
-            "        F.analyze(lead + unit * 60000 + 'x')\n" % SCRIPTS)
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=180,
+            "        F.analyze(lead + unit * 60000 + 'x')\n"
+            "import time; assert time.process_time() < 180\n" % SCRIPTS)
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=1200,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

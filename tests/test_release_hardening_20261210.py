@@ -111,9 +111,8 @@ def test_a_mismatched_resume_does_not_carry_old_answers_forward(tmp_path, monkey
     out.mkdir()
     brief = tmp_path / "brief.md"
     brief.write_text("question two\n", encoding="utf-8")
-    (out / C.CHECKPOINT).write_text(json.dumps(
-        {"seats": {"sol": {"verdict": "OK", "provider": "openai"}},
-         "binding": {"brief_sha256": "old"}}), encoding="utf-8")
+    C.O.put_json(str(out), C.CHECKPOINT,
+                 {"seats": {"sol": {"verdict": "OK", "provider": "openai"}}, "binding": {"brief_sha256": "old"}})
     seen = []
     _stub_round(monkeypatch, seen)
     cfg = _cfg()
@@ -152,9 +151,11 @@ def test_one_quote_of_two_does_not_skip_the_review_gates():
     """The bypass skips the length, narration and refusal gates; one quote plus the token and
     no review at all came back OK."""
     text = "CONSULT-N8\n> " + CH[0]["text"]
-    both = text + "\n> " + CH[1]["text"]
+    both = text + "\n> " + CH[1]["text"] + "\nBoth are right."
     assert V.classify({}, both, nonce="CONSULT-N8", challenge=CH)["verdict"] == V.OK, "control"
     assert V.classify({}, text, nonce="CONSULT-N8", challenge=CH)["verdict"] != V.OK
+    # With words of answer too: without them another gate refuses it, whatever this one does.
+    assert V.classify({}, text + "\nBoth are right.", nonce="CONSULT-N8", challenge=CH)["verdict"] != V.OK
 
 
 @pytest.mark.parametrize("events", [

@@ -21,7 +21,8 @@ everything, found nothing". An answer counts only if the seat echoed a token pla
 and, when you pass `--repo`, quoted lines from the files under review that it could not have guessed.
 
 What leaves the computer: the brief, and the content of any file a seat opens, go to that seat's
-provider under the user's own login with that tool. The first time a seat would receive a brief,
+provider under the user's own login with that tool, or to the gateway the user's own settings name.
+The first time a seat would receive a brief,
 consult stops and prints exactly that (exit 5). **Show the user the printed text and ask; only
 re-run with `--allow-seat <name>` after the user agrees** (`--yes` also approves every substitute:
 only when the user agreed to those too). Consent is remembered per seat.
@@ -76,7 +77,8 @@ provider are "a second model", never "independent vendors".
 6. **Evidence, not opinion (always on, every consult).** consult labels each finding by script
    (`<out-dir>/NN-<seat>.findings.json`): `QUOTE-VERIFIED` (a quote matched the file),
    `SEARCH-VERIFIED` (a `Searched:` line found nothing: an absence confirmed), `CHECK-PROPOSED` (a
-   `Check:` step; consult never runs it: run it yourself before relying on it) or `OPINION`
+   `Check:` step, which consult never runs, or a search it could not finish, `NOT SEARCHED: ...`: run
+   it yourself before relying on it) or `OPINION`
    (`declared` with the model's reason, or `undeclared`, a format gap). Report each finding with
    its label; never present an OPINION or an unrun check as established, and never drop one
    either. There is no off switch: when you want an opinion, ask for it; the answer will say

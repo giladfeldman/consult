@@ -150,11 +150,9 @@ def test_a_file_that_cannot_be_archived_is_reported_not_swallowed():
     try:
         locked = os.path.join(d, "03-grok.REFUSAL.txt")
         freefile = os.path.join(d, "01-sonnet.md")
-        with io.open(freefile, "w", encoding="utf-8") as fh:
-            fh.write("a previous round's answer")
-        held = io.open(locked, "w", encoding="utf-8")
-        held.write("a previous round's refusal")
-        held.flush()
+        C.O.put(d, os.path.basename(freefile), "a previous round's answer")
+        C.O.put(d, os.path.basename(locked), "a previous round's refusal")
+        held = io.open(locked, "a", encoding="utf-8")
         try:
             dest, stragglers = C.clear_round_dir(d)
             if not stragglers:
@@ -181,8 +179,7 @@ def test_a_file_that_cannot_be_archived_is_reported_not_swallowed():
 def test_a_clean_archive_reports_no_stragglers():
     d = tempfile.mkdtemp(prefix="consult-archiver-")
     try:
-        with io.open(os.path.join(d, "01-sonnet.md"), "w", encoding="utf-8") as fh:
-            fh.write("x")
+        C.O.put(d, "01-sonnet.md", "x")
         dest, stragglers = C.clear_round_dir(d)
         assert stragglers == [], stragglers
         assert os.path.isfile(os.path.join(dest, "01-sonnet.md"))

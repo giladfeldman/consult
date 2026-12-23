@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.2.2 - 2026-12-24
+
+Five faults an audit found in 1.2.1, each fixed for every place it could occur. Please update.
+
+- **consult no longer moves files it did not write.** A round started with `--out-dir` pointing at a
+  folder with other files moved all of them into `_archive-01`, `.git` included. consult now lists
+  the files it writes (`.consult-files.json`) and moves or replaces only those. When a file of yours has a name a
+  round, a run or a debate needs, nothing is sent and the file is named. An answer you edited is
+  archived, not overwritten, and `run` keeps the earlier answer. A folder from 1.2.1 or older has no such list, so
+  consult leaves it as it is and asks for a new `--out-dir`, also with `--resume`. If 1.2.1 moved your files, they are
+  all in the `_archive-NN` folder.
+- **The consent text names where the brief goes.** It always said "your own login with that provider",
+  also when an environment variable or a tool's settings sent the brief to a gateway. It now names that
+  address, a proxy and the program that runs, and says so when it cannot tell. If your seat is redirected you are
+  asked once more. A debate shows this text for a substitute model too, before it is approved with `--yes`. A
+  program of the same name lying in the current folder is never run.
+- **An answer with no review is refused.** The token and the quoted lines alone counted as a good
+  answer. Short real answers ("No issues found.") still count.
+- **Only your project's files are read when checking a quote.** A path with `..`, a full path or a link could
+  point outside `--repo`, and a linked file outside it could supply the lines models are asked to quote.
+- **`SEARCH-VERIFIED` means every file was searched.** Hidden folders, large files and binary files were skipped
+  without a word. They are searched now. When something still cannot be, the finding is
+  `CHECK-PROPOSED` and the summary says `NOT SEARCHED` and what. Compressed files (PDF, Office, zip) lying in a
+  searched folder do not undo the result; the summary says how many were not searched.
+- **A file Windows refuses for a moment is no longer taken for an empty or a changed one.** When another program (a
+  virus scanner, a backup) held consult's log of earlier runs, a round's progress file or the consent file for an
+  instant, earlier entries could be lost. consult now waits, and never writes over a file it could not open.
+- **Two first runs at the same moment keep both entries.** Before consult's state folder existed, its lock could not
+  be taken, and one run's line in the log of earlier runs could be lost.
+- **An installed OpenCode is not mistaken for project settings.** OpenCode 1 writes a `.gitignore` and package files
+  into `~/.opencode`, where its installer puts the program. After that, the free model was refused for every folder
+  under the home folder. Agents, plugins and settings files in that folder still stop the send.
+- **Paths with letters such as "ü" are read whole.** With a home folder like `/home/jürgen`, true quotes given with
+  the full path were marked unverified.
+
 ## 1.2.1 - 2026-12-22
 
 Fixes for people who work with a free model in OpenCode (found 2026-12-20 in a test under

@@ -317,8 +317,9 @@ def test_a_brief_inside_the_out_dir_survives_the_archiver():
     assert inside is True, "must notice the brief is inside the out-dir"
     assert os.path.abspath(safe) != os.path.abspath(src)
     C.clear_round_dir(d)                      # the archiver runs, as it does in a real round
-    assert not os.path.isfile(src), "the archiver did move the original"
-    assert os.path.isfile(safe), "...and the round's copy survived it"
+    assert os.path.isfile(src), "since 1.2.2 it moves only what consult wrote"
+    os.remove(src)
+    assert os.path.isfile(safe), "...and the round's copy does not depend on the original"
     assert "Find defects." in io.open(safe, encoding="utf-8").read()
 
 

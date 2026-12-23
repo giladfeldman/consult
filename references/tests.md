@@ -107,6 +107,15 @@ suite on disk is listed here (a test checks that the list is complete):
   out, a step never takes the findings after it, a zero with a remark; mutations RT1-RT9
 - `test_guards_20261222.py` - one probe for each guard of the findings reader and the consent lock that a
   later rule had come to hide
+- `test_only_own_files_20261223.py` - a round, a run and a debate move and replace only files consult
+  wrote: a project folder stays as it was, a user's file with a needed name stops the command before
+  anything is sent, an edited answer is archived, folders of older versions are left as they are.
+- `test_disclosure_20261223.py` - the consent text names the gateway, proxy and program, never a
+  key; what cannot be determined is said; an old consent does not cover a redirection.
+- `test_no_review_20261223.py` - the proof of reading alone is no answer; short real answers are.
+- `test_paths_and_searches_20261223.py` - a cited path is read only in the project or where the
+  brief pointed (`..`, absolute, links, network paths), and a search that left something out never
+  confirms an absence.
 - `test_unplaced_20261222.py` - the backstop: every finding of every review answer is left out of the count
   in turn and must raise the flag, and each answer gives its own count to compare; mutations BS1-BS37
 - `test_drift_forbidden_20261219.py` - `model_drift --probe-next` never contacts a seat a
@@ -173,7 +182,7 @@ suite on disk is listed here (a test checks that the list is complete):
 
 ## Mutation guards
 
-`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 538 guards,
+`bash dev/mutate.sh --all` is the check: in a scratch copy it tries to break each of the 633 guards,
 one at a time, and confirms that the matching suite fails. A guard whose suite stays green is a check nothing tests.
 A suite that freezes is stopped after 600 seconds (`CONSULT_MUTATE_LIMIT`) and reported as `caught by
 time limit`; unbroken, it must pass in half that time.

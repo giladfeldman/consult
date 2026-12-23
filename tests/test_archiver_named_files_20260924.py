@@ -8,6 +8,9 @@ file "doesn't exist on disk" and recovered with `git diff`; the third provider r
 and the round shipped DEGRADED. A guarantee that protected one FILE was read as protecting the
 DIRECTORY. A later round (2026-09-22) hit the same missing diff.
 
+Since 1.2.2 the archiver moves only files consult itself wrote (test_only_own_files_20261223.py);
+this file covers what the brief names among those.
+
 The fix: the archiver keeps every entry of --out-dir that the brief names, by basename or by
 path, EXCEPT the round's own output names (NN-seat.md, *.REFUSAL.txt, ROUND*.json, _round.log),
 which this round is about to rewrite and which are exactly the stale files the archiver exists
@@ -22,6 +25,7 @@ import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 import consult as C
+import outfiles as O
 
 
 def _round_dir():
@@ -32,7 +36,7 @@ def _round_dir():
                        ("03-grok.REFUSAL.txt", "verdict: QUOTA\n"),
                        ("03-grok.md", "stale review\n"),
                        ("ROUND.json", "{}\n")):
-        io.open(os.path.join(d, name), "w", encoding="utf-8").write(body)
+        O.put(d, name, body)
     os.makedirs(os.path.join(d, "fixtures"))
     io.open(os.path.join(d, "fixtures", "case.json"), "w", encoding="utf-8").write("{}\n")
     return d
@@ -55,7 +59,7 @@ def test_a_file_the_brief_names_by_bare_filename_stays_in_place():
     keep = C.brief_named_files("Review union.diff (in this directory) for defects.\n", d)
     C.clear_round_dir(d, keep=keep)
     assert os.path.isfile(os.path.join(d, "union.diff"))
-    assert not os.path.isfile(os.path.join(d, "DIFF.patch")), "an UNNAMED diff is still archived"
+    assert not os.path.isfile(os.path.join(d, "DIFF.patch")), "an UNNAMED output is still archived"
 
 
 def test_the_rounds_own_outputs_are_archived_even_when_the_brief_names_them():
@@ -76,10 +80,10 @@ def test_a_name_that_is_only_a_substring_of_another_word_does_not_count():
     assert keep == set(), keep
 
 
-def test_no_keep_argument_is_the_old_behaviour():
+def test_without_names_to_keep_all_that_consult_wrote_goes_and_nothing_else():
     d = _round_dir()
     dest, _ = C.clear_round_dir(d)
-    assert sorted(os.listdir(d)) == [os.path.basename(dest)]
+    assert sorted(os.listdir(d)) == sorted([os.path.basename(dest), "fixtures", O.JOURNAL])
 
 
 def test_run_round_passes_the_briefs_names_to_the_archiver():
@@ -107,7 +111,7 @@ def _run_round_with_brief_at(rel_brief):
     brief = os.path.join(d, *rel_brief.split("/"))
     os.makedirs(os.path.dirname(brief), exist_ok=True)
     io.open(brief, "w", encoding="utf-8").write("# brief\n\nreview the thing.\n")
-    io.open(os.path.join(d, "stale-notes.txt"), "w", encoding="utf-8").write("old round\n")
+    O.put(d, "stale-notes.txt", "old round\n")
     saved = (C.run_seat, C.build_challenge, C.probe, C.gateway_warning)
 
     def fake_probe(cfg_, name):

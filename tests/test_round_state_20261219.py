@@ -189,6 +189,7 @@ def test_yes_approves_each_substitute_the_round_needs(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "run_round", rr)
     granted = []
     monkeypatch.setattr(C, "record_consent", lambda cfg_, names: granted.extend(names))
+    monkeypatch.setattr(C, "consented", lambda cfg_, name: name not in ("opus", "haiku") or name in granted)
     rc = C.main(["round", "--seats", "sonnet", "--brief", _brief(tmp_path),
                  "--out-dir", str(tmp_path / "o"), "--yes", "--effort", "high"])
     assert rc == 0 and "haiku" in granted, (rc, granted)
@@ -369,15 +370,15 @@ def test_reconciliation_reads_rows_and_key_from_one_read(tmp_path, monkeypatch):
         armed["on"] = True
         return real_cf(results)
 
-    def read(path, default, strict=False):
+    def read(path, default, strict=False, **kw):
         if armed["on"] and not armed["served"] and path.endswith(C.CHECKPOINT):
             armed["served"] = True        # the file is replaced by another round's, once
-            foreign = real_read(path, default, strict=strict)
+            foreign = real_read(path, default, strict=strict, **kw)
             foreign = json.loads(json.dumps(foreign))
             foreign["nonce_sha256"] = "0" * 64
             foreign["seats"]["sonnet"]["chars"] = 1
             return foreign
-        return real_read(path, default, strict=strict)
+        return real_read(path, default, strict=strict, **kw)
     monkeypatch.setattr(V, "correlated_failure", cf)
     monkeypatch.setattr(C, "_read_json", read)
     m, _ = C.run_round(_cfg(), b, str(out), requested=["sonnet", "opus"], resume=True)
@@ -417,8 +418,8 @@ def test_ctrl_c_waits_for_a_worker_writing_an_ok_answer(tmp_path, monkeypatch):
 
 def _previous_round(out):
     out.mkdir()
-    (out / "01-old.md").write_text("previous round", encoding="utf-8")
-    (out / "ROUND.json").write_text("{}", encoding="utf-8")
+    C.O.put(str(out), "01-old.md", "previous round")
+    C.O.put(str(out), "ROUND.json", "{}")
 
 
 def test_a_round_refused_for_consent_does_not_archive_the_previous_round(tmp_path, monkeypatch):
@@ -671,17 +672,24 @@ def _fake_home(tmp_path, monkeypatch):
     return home
 
 
+def _free_config_files(tmp_path, cwd):
+    """What stops the free seat in `cwd`, without the real home folder's own files: on Windows the
+    temporary folder lies inside it."""
+    return [f for f in C.project_config_files(_cfg()["seats"]["free"], str(cwd))
+            if f.startswith(str(tmp_path))]
+
+
 def test_opencode_settings_in_the_home_folder_are_refused(tmp_path, monkeypatch):
     home = _fake_home(tmp_path, monkeypatch)
     (home / "opencode.json").write_text("{}", encoding="utf-8")
-    assert C.project_config_files(_cfg()["seats"]["free"], str(home / "p" / "q")) == [
+    assert _free_config_files(tmp_path, home / "p" / "q") == [
         str(home / "opencode.json")]
 
 
 def test_opencode_settings_above_the_home_folder_are_refused(tmp_path, monkeypatch):
     home = _fake_home(tmp_path, monkeypatch)
     (home.parent / "opencode.jsonc").write_text("{}", encoding="utf-8")
-    assert C.project_config_files(_cfg()["seats"]["free"], str(home / "p" / "q")) == [
+    assert _free_config_files(tmp_path, home / "p" / "q") == [
         str(home.parent / "opencode.jsonc")]
 
 
@@ -689,7 +697,24 @@ def test_an_opencode_folder_holding_only_the_installed_binary_is_not_refused(tmp
                                                                             monkeypatch):
     proj = tmp_path / "proj"
     (proj / ".opencode" / "bin").mkdir(parents=True)
-    assert C.project_config_files(_cfg()["seats"]["free"], str(proj)) == []
+    assert _free_config_files(tmp_path, proj) == []
+
+
+@pytest.mark.parametrize("name", [".gitignore", "package.json", "package-lock.json", "bun.lock", "node_modules"])
+def test_what_opencode_writes_beside_its_own_program_is_no_setting(tmp_path, monkeypatch, name):
+    """OpenCode 1 writes these into ~/.opencode, where its installer puts the program: the free
+    seat was then refused for every folder under the home folder (2026-12-24)."""
+    own = tmp_path / ".opencode"
+    (own / "bin").mkdir(parents=True)
+    (own / name).mkdir() if name == "node_modules" else (own / name).write_text("{}", encoding="utf-8")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    seat = _cfg()["seats"]["free"]
+    assert str(own) in C.project_config_files(seat, str(proj))      # somebody else's folder: refused
+    monkeypatch.setattr(C.os.path, "expanduser", lambda p: p.replace("~", str(tmp_path)))
+    assert str(own) not in C.project_config_files(seat, str(proj))
+    (own / "plugin").mkdir()
+    assert str(own) in C.project_config_files(seat, str(proj))
 
 
 def test_an_opencode_folder_holding_an_agent_is_refused(tmp_path):
@@ -699,7 +724,7 @@ def test_an_opencode_folder_holding_an_agent_is_refused(tmp_path):
     (proj / ".opencode" / "agent").mkdir(parents=True)
     (proj / ".opencode" / "agent" / "build.md").write_text("---\nmodel: x/y\n---\n",
                                                           encoding="utf-8")
-    assert C.project_config_files(_cfg()["seats"]["free"], str(proj))
+    assert _free_config_files(tmp_path, proj)
 
 
 def test_a_claude_seat_without_restricted_is_stopped_by_project_settings(tmp_path):
@@ -753,3 +778,142 @@ def test_codex_text_fallback_keeps_an_own_named_key_inside_another_table():
     """CONTROL: `projects.x` under [model_providers.p] is model_providers.p.projects.x."""
     inner = BASE_TOML + "projects.x = 1\n"
     assert C._codex_routing_text(inner) != C._codex_routing_text(BASE_TOML)
+
+
+# ---------------------------------------- a state file another program holds for a moment (2026-12-24)
+# Windows refuses such a file. That says nothing about what is in it: never "empty", never "changed".
+
+ALWAYS = 10 ** 6
+
+
+def _refuse(monkeypatch, path, times, how="r"):
+    """Reading `path` is refused `times` times."""
+    real, left = C.io.open, [times]
+
+    def held(p, mode="r", *a, **k):
+        if str(p) == str(path) and mode == how and left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "in use", str(p))
+        return real(p, mode, *a, **k)
+    monkeypatch.setattr(C.io, "open", held)
+    monkeypatch.setattr(C.time, "sleep", lambda s: None)
+    return left
+
+
+def _seat(tmp_path, n, name):
+    C.checkpoint_seat(str(tmp_path), n, {"verdict": "OK", "provider": "p", "seat": name})
+
+
+@pytest.fixture
+def progress(tmp_path):
+    _seat(tmp_path, 1, "one")
+    path = os.path.join(str(tmp_path), C.CHECKPOINT)
+    return path, lambda: sorted(json.loads(open(path, encoding="utf-8").read())["seats"])
+
+
+@pytest.fixture
+def health(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "HEALTH_PATH", str(tmp_path / "seat-health.json"))
+    C.record_health("first", "OK", 0.1)
+    return C.HEALTH_PATH
+
+
+def test_a_refused_read_of_the_health_log_loses_no_entry(health, monkeypatch):
+    left = _refuse(monkeypatch, health, 3)
+    C.record_health("second", "OK", 0.1)
+    assert left == [0] and sorted(C.load_health()["seats"]) == ["first", "second"]
+
+
+def test_a_health_log_that_stays_held_is_not_written_over(health, monkeypatch, capsys):
+    left = _refuse(monkeypatch, health, ALWAYS)
+    C.record_health("second", "OK", 0.1)
+    assert "second is not in the health log" in capsys.readouterr().err
+    assert C.load_health()["seats"] == {}, "a reader still gets a usable, empty table"
+    left[0] = 0
+    assert list(C.load_health()["seats"]) == ["first"]
+
+
+def test_a_health_entry_that_cannot_be_written_is_said(health, monkeypatch, capsys):
+    monkeypatch.setattr(C, "_write_json", lambda *a, **k: False)
+    C.record_health("second", "OK", 0.1)
+    assert "second is not in the health log" in capsys.readouterr().err
+
+
+def test_a_health_log_that_is_not_json_is_started_again(health, capsys):
+    """CONTROL (as before): text that does not parse is said and replaced."""
+    with open(health, "w", encoding="utf-8") as fh:
+        fh.write("{broken")
+    C.record_health("second", "OK", 0.1)
+    assert list(C.load_health()["seats"]) == ["second"] and "cannot be read" in capsys.readouterr().err
+
+
+def test_a_refused_read_of_the_progress_file_loses_no_seat(tmp_path, progress, monkeypatch):
+    left = _refuse(monkeypatch, progress[0], 3)
+    _seat(tmp_path, 2, "two")
+    assert left == [0] and progress[1]() == ["one", "two"]
+
+
+def test_a_progress_file_that_stays_held_keeps_its_seats(tmp_path, progress, monkeypatch, capsys):
+    left = _refuse(monkeypatch, progress[0], ALWAYS)
+    _seat(tmp_path, 2, "two")
+    left[0] = 0
+    assert progress[1]() == ["one"] and "progress not recorded" in capsys.readouterr().out
+
+
+def test_a_refused_digest_is_not_a_changed_file(tmp_path, progress, monkeypatch):
+    """The digest decides whether the file is still consult's own. Refused, it read as "changed": the
+    seats went to another name, and the next one was added to the old file."""
+    left = _refuse(monkeypatch, progress[0], 3, "rb")
+    monkeypatch.setattr(C.O.os, "rename", lambda *a: (_ for _ in ()).throw(PermissionError(13, "in use")))
+    _seat(tmp_path, 2, "two")
+    _seat(tmp_path, 3, "three")
+    assert left == [0] and progress[1]() == ["one", "three", "two"]
+
+
+def test_a_refused_answer_file_is_not_a_changed_answer(tmp_path, monkeypatch):
+    answer = tmp_path / "01-one.md"
+    answer.write_bytes(b"an answer")
+    left = _refuse(monkeypatch, answer, 3, "rb")
+    assert C._file_sha256(str(answer)) and left == [0]
+
+
+def test_a_consent_file_that_stays_held_keeps_every_consent(tmp_path, monkeypatch):
+    path = tmp_path / "consent.json"
+    monkeypatch.setattr(C, "CONSENT_PATH", str(path))
+    cfg = {"seats": {n: {"provider": "p", "cli": "c", "argv": ["c"]} for n in ("a", "b")}}
+    C.record_consent(cfg, ["a"])
+    left = _refuse(monkeypatch, path, ALWAYS)
+    with pytest.raises(C.ConsentFileBusy):
+        C.record_consent(cfg, ["b"])
+    left[0] = 0
+    assert list(C._load_consent()["approved"]) == ["a"]
+
+
+def test_a_refused_lock_file_is_still_released(tmp_path, monkeypatch):
+    path = str(tmp_path / "x.json")
+    left = _refuse(monkeypatch, path + ".lock", 3, "rb")
+    with C._FileLock(path) as lock:
+        assert lock.fd is not None
+    assert left == [0] and not os.path.exists(path + ".lock")
+
+
+def test_a_resume_whose_key_file_stays_held_is_refused_not_started_over(monkeypatch, capsys):
+    monkeypatch.setattr(C, "_main", lambda argv: (_ for _ in ()).throw(C.StateFileHeld("key.json cannot be opened")))
+    assert C.main([]) == 3 and "NOT STARTED -- key.json" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("lock", [C._FileLock, C._ConsentLock])
+def test_the_lock_is_taken_before_the_state_folder_exists(tmp_path, lock):
+    """Two first runs at once both went ahead unlocked, and one lost its line in the health log
+    (2026-12-24: 1 of 26 rounds of six writers, never when the folder was there)."""
+    with lock(str(tmp_path / "new" / "state" / "x.json")) as first:
+        assert first.fd is not None
+        with lock(str(tmp_path / "new" / "state" / "x.json"), timeout=0.1) as second:
+            assert second.fd is None
+
+
+def test_the_events_log_makes_its_own_folder(tmp_path, monkeypatch):
+    path = tmp_path / "new" / "events.jsonl"
+    monkeypatch.setattr(C, "EVENTS_PATH", str(path))
+    C.log_event("round", n=1)
+    assert '"n": 1' in path.read_text(encoding="utf-8")

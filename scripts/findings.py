@@ -24,8 +24,10 @@ verdict.
 import io
 import os
 import re
+import subprocess
 
 import debate as D
+import outfiles as O
 
 # `1.`, `1)`, `### 1.`, and the same inside bold or after the word: `**1. ...**`, `**1.** ...`,
 # `Finding 1: ...` (a free model wrote its two findings in bold and they counted as 0, 2026-12-22).
@@ -95,7 +97,10 @@ FINDINGS_HEAD = re.compile(r"^[\s#*_]*(?:\d{1,2}[.)]\s+)?(?:review\s+)?(?:findin
 PROOF_TOKEN = re.compile(r"\bCONSULT-[0-9A-F]{8,}\b")
 ITEM_BUL = re.compile(r"^[-*]\s+(.*)$")
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s")
-FILE_LINE = re.compile(r"([A-Za-z0-9_.][A-Za-z0-9_./\\-]*\.[A-Za-z0-9]{1,8}):(\d{1,6})"
+# The start of an absolute path is part of it: without it `C:/private/a.py:12` was looked up as
+# `private/a.py` inside the repo, another file (plan review 2026-12-23). Letters of any language: a
+# home folder "/home/jürgen" cut the path short and struck true quotes (student test, same day).
+FILE_LINE = re.compile(r"((?:(?<![A-Za-z0-9_.])[A-Za-z]:)?[\\/]{0,2}[\w.][\w./\\-]*\.[A-Za-z0-9]{1,8}):(\d{1,6})"
                        r"(?:[-\u2013](\d{1,6}))?")
 # A bare `:192-197` after `path:28` means the same file (a common way to cite two places).
 BARE_LINE = re.compile(r"(?<![A-Za-z0-9_./\\:-]):(\d{1,6})(?:[-\u2013](\d{1,6}))?(?![\d:])")
@@ -115,8 +120,9 @@ SEARCH_BODY = re.compile(r"^([\"`\u201c])(.+?)([\"`\u201d])\s*(?:in\s+(.*))?$", 
 NO_EVIDENCE = re.compile(r"^\s*[-*]?\s*\**no evidence(?: available)?\**\s*:\**\s*(.*)$", re.I)
 MIN_SEARCH = 3
 MIN_DECLARATION = 10
-MAX_SEARCH_FILES = 2000
-MAX_SEARCH_BYTES = 2000000
+MAX_SEARCH_FILES = 20000
+MAX_SEARCH_BYTES = 20000000      # one file
+MAX_SEARCH_TOTAL = 200000000     # all the searches of one answer
 MIN_QUOTE = 12
 MIN_REASONING = 40
 WINDOW = 3
@@ -161,7 +167,7 @@ EVIDENCE_CLAUSE = (
     "- the line(s) it rests on, quoted verbatim on lines starting with `> ` (labelled "
     "QUOTE-VERIFIED when the script finds the quote in the file);\n"
     "- for something MISSING, `Searched: \"<exact text>\" in <path or folder>` (labelled "
-    "SEARCH-VERIFIED when the script runs that search and finds nothing);\n"
+    "SEARCH-VERIFIED when the script searches every project file there and finds nothing);\n"
     "- `Check:` a command or test anyone can rerun (labelled CHECK-PROPOSED; consult never runs "
     "it).\n"
     "Add `Why:` your reasoning and `Wrong if:` what would show the finding is wrong. When you "
@@ -629,58 +635,213 @@ def says_zero(text, planted=()):
     return found and (asked or not A_PLACE.search(said))
 
 
+def real_inside(path, root):
+    """Is `path` in `root` once every link on the way is followed? The one test for "inside the
+    repo": `..`, an absolute path and a link that leaves it all answer no."""
+    try:
+        p = os.path.normcase(os.path.realpath(path))
+        r = os.path.normcase(os.path.realpath(root))
+        return os.path.commonpath([p, r]) == r
+    except (ValueError, OSError):
+        return False
+
+
+def _git_files(folder, *how):
+    """The names `git ls-files` gives for `folder`, or None when git cannot say."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    try:
+        got = subprocess.run(["git", "-C", folder, "ls-files", "-z", "--exclude-standard"] + list(how),
+                             capture_output=True, timeout=60, env=env, check=False,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if got.returncode != 0:
+        return None
+    return sorted(set(n for n in got.stdout.decode("utf-8", "surrogateescape").split("\0") if n))
+
+
 class _Files(object):
     """Resolve `path` from a finding against the repo and the brief's named files."""
 
-    def __init__(self, repo=None, named=()):
+    def __init__(self, repo=None, named=(), skip=()):
         self.repo = os.path.abspath(repo) if repo else None
         self.named = [os.path.abspath(p) for p in named or () if os.path.isfile(p)]
+        # A folder the brief named counts, but not one so wide that naming it says nothing: the
+        # disk, the home folder, or anything above the home folder or the repo.
+        wide = [x for x in (os.path.expanduser("~"), self.repo) if x]
+        self.folders = [os.path.abspath(p) for p in named or () if os.path.isdir(p)
+                        and not any(real_inside(x, p) for x in wide)]
+        # Never searched: the files consult itself wrote in these folders. Not the folder: an --out-dir
+        # can be a folder of the project (diff review 2026-12-23).
+        self.skip_files = {os.path.normcase(os.path.abspath(x)) for x in skip if x and os.path.isfile(x)}
+        self.skip = [(os.path.normcase(os.path.abspath(x)) + os.sep,
+                      {os.path.normcase(n) for n in list(O.listed(x)) + [O.JOURNAL]}) for x in skip if x and not os.path.isfile(x)]
+        self.roots = [os.path.normcase(os.path.realpath(r)).rstrip(os.sep) + os.sep
+                      for r in [self.repo] + self.folders if r]
+        self.real_dirs = {}
+        self.total = 0
+        self.read, self.ignored = {}, False         # {path: bytes}: a file searched twice counts once
+        self.packed, self.tool_dirs = set(), set()
         self.cache = {}
 
     def inside(self, rel):
-        """Files to search for `rel`: a file or a folder INSIDE the repo, or a file the brief
-        named. Never a path outside them: a seat's text must not make consult read the disk."""
+        """(files to search for `rel`, [(name, why) of what could not be searched]), or None when
+        `rel` is neither inside the repo nor named by the brief. A link is followed before the
+        question is asked: a seat's text must not make consult read the rest of the disk."""
         rel = rel.replace("\\", "/").strip()
         while rel.startswith("./"):
             rel = rel[2:]
-        if self.repo and not os.path.isabs(rel):
-            p = os.path.abspath(os.path.join(self.repo, rel))
-            if (p == self.repo or p.startswith(self.repo + os.sep)) and os.path.exists(p):
-                if os.path.isfile(p):
-                    return [p]
-                out = []
-                for d, dirs, fs in os.walk(p):
-                    dirs[:] = sorted(x for x in dirs if not x.startswith("."))
-                    for f in sorted(fs):
-                        out.append(os.path.join(d, f))
-                        if len(out) >= MAX_SEARCH_FILES:
-                            return out
-                return out
-        for n in self.named:
-            if n.replace("\\", "/").endswith("/" + rel) or os.path.basename(n) == rel \
-                    or os.path.abspath(rel) == n:
-                return [n]
-        return None
+        p = self.resolve(rel)
+        if p:
+            return [p], []
+        p = self._folder(rel)
+        if not p:
+            return None
+        out, skipped = [], []
+        for full, why in self._listed(p) or self._walked(p):
+            if self._ours(full):
+                continue                # this round's own answers quote the text they looked for
+            if why is None and not self._allowed(full):
+                why = "a link to a file elsewhere"
+            if why is None and len(out) >= MAX_SEARCH_FILES:
+                skipped.append((self.rel_of(full), "past the first %d files" % MAX_SEARCH_FILES))
+                break
+            if why:
+                skipped.append((self.rel_of(full), why))
+            else:
+                out.append(full)
+        return out, skipped
+
+    def _ours(self, path):
+        path = os.path.normcase(os.path.abspath(path))
+        if path in self.skip_files:         # the brief: it names what a seat then says is missing
+            return True
+        for top, names in self.skip:
+            if path.startswith(top):
+                first = path[len(top):].split(os.sep)[0]
+                if first in names or re.match(r"_archive-\d\d\d?$", first):
+                    return True
+        return False
+
+    def _allowed(self, path):
+        """Is this file, with EVERY link on the way to it followed, in the repo or a named folder? A
+        tracked file can lie behind a folder that has become a link out of the repo."""
+        d, name = os.path.split(path)
+        if d not in self.real_dirs:
+            self.real_dirs[d] = os.path.realpath(d)
+        real = os.path.realpath(path) if os.path.islink(path) else os.path.join(self.real_dirs[d], name)
+        return os.path.normcase(real).startswith(tuple(self.roots))
+
+    def _listed(self, folder):
+        """[(path, why it cannot be searched or None)] of the project's files under `folder`, or None
+        when git cannot say. In a git project a search covers what is in the project: tracked
+        files and new ones, hidden folders included. What git ignores (a `.venv`, build output)
+        is outside it, and `ignored` says so next to the result."""
+        if not (self.repo and real_inside(folder, self.repo)):
+            return None
+        names = _git_files(folder, "-co")
+        if not names:
+            return None
+        out = []
+        for n in sorted(names):
+            full = os.path.join(folder, n)
+            if os.path.isdir(full):
+                inner = os.path.islink(full) and real_inside(full, folder)
+                if not inner:
+                    out.append((full, "another repository or a link to a folder"))
+            elif os.path.lexists(full):
+                out.append((full, None))
+        self.ignored = self.ignored or bool(_git_files(folder, "-oi", "--directory"))
+        return out
+
+    def _walked(self, folder):
+        """The same for a folder git knows nothing of: everything in it but git's own store and the
+        folders tools keep installed packages and caches in, which the summary line names."""
+        top, bad = os.path.realpath(folder), []
+        for d, dirs, fs in os.walk(folder, onerror=bad.append):
+            keep, here = [], os.path.realpath(d)
+            for x in sorted(dirs):
+                full = os.path.join(d, x)
+                if x in _TOOL_DIRS:
+                    self.tool_dirs.add(x)
+                elif x != ".git":
+                    real = os.path.realpath(full)
+                    if os.path.normcase(real) == os.path.normcase(os.path.join(here, x)):
+                        keep.append(x)
+                    elif not real_inside(real, top):
+                        yield full, "a link to a folder elsewhere"
+            dirs[:] = keep
+            for f in sorted(fs):
+                yield os.path.join(d, f), None
+        for e in bad:
+            yield getattr(e, "filename", None) or folder, "folder not readable"
 
     def rel_of(self, path):
         if self.repo and path.startswith(self.repo + os.sep):
             return os.path.relpath(path, self.repo).replace("\\", "/")
         return path.replace("\\", "/")
 
-    def resolve(self, rel):
-        rel = rel.replace("\\", "/")
-        while rel.startswith("./"):
-            rel = rel[2:]
-        if self.repo:
-            p = os.path.join(self.repo, rel)
-            if os.path.isfile(p):
-                return os.path.abspath(p)
+    def _named(self, rel):
+        """The file `rel` means among what the brief named: the file itself, or a file in a
+        folder it named. An absolute path, or one with `..`, must BE that file."""
+        if os.path.isabs(rel) or ".." in rel.split("/"):
+            if not os.path.isabs(rel):
+                if not self.repo:
+                    return None
+                rel = os.path.join(self.repo, rel)
+            real = os.path.normcase(os.path.realpath(rel))
+            for n in self.named:
+                if real == os.path.normcase(os.path.realpath(n)):
+                    return n
+            if os.path.isfile(rel) and any(real_inside(rel, d) for d in self.folders):
+                return os.path.abspath(rel)
+            return None
         for n in self.named:
             if n.replace("\\", "/").endswith("/" + rel) or os.path.basename(n) == rel:
                 return n
-        if os.path.isabs(rel) and os.path.isfile(rel):
-            return rel
         return None
+
+    def _elsewhere(self, rel):
+        """A network path (`//server/share`) that is not written as the repo or a named path. Only
+        its text is looked at: asking whether it exists would already contact that server."""
+        if not rel.startswith("//"):
+            return False
+        p = os.path.normcase(os.path.normpath(rel))
+        return not any(p == r or p.startswith(r.rstrip(os.sep) + os.sep) for r in (
+            os.path.normcase(x) for x in [self.repo] + self.folders + self.named if x))
+
+    def _folder(self, rel):
+        """The folder to search for `rel`: inside the repo, or inside a folder the brief named."""
+        if self._elsewhere(rel):
+            return None
+        p = os.path.abspath(os.path.join(self.repo or "", rel)) if self.repo or os.path.isabs(rel) else None
+        if p and os.path.isdir(p) and any(real_inside(p, r) for r in [self.repo] + self.folders if r):
+            return p
+        return None
+
+    def resolve(self, rel):
+        """The file a finding cites: inside the repo (links followed first), or one the brief named.
+        Never another file on this computer, however the path is written (audit 2026-12-22)."""
+        rel = rel.replace("\\", "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        if self._elsewhere(rel):
+            return None
+        if self.repo:
+            p = os.path.abspath(os.path.join(self.repo, rel))
+            if os.path.isfile(p) and real_inside(p, self.repo):
+                return p
+        got = self._named(rel)
+        if got is None and re.match(r"[^\x00-\x7f]", rel):
+            # Text without spaces before the path, as in Chinese: "见src/a.py:3".
+            cut = re.sub(r"^[^\x00-\x7f]+", "", rel)
+            return self.resolve(cut) if cut else None
+        if got is None and self.repo and re.match(r"^/[^/]", rel):
+            # "/scripts/a.py" for a file of the repo is a common way to write it; nothing is there.
+            p = os.path.join(self.repo, rel[1:])
+            if not os.path.exists(rel) and os.path.isfile(p) and real_inside(p, self.repo):
+                return os.path.abspath(p)
+        return got
 
     def index(self, path):
         if path not in self.cache:
@@ -745,20 +906,44 @@ def _repro_step(lines):
     return False
 
 
-def _text_file(path):
+# A compressed document hides its text from a plain search: PDF, Office and zip, gzip, bzip2, xz,
+# 7-Zip, Zstandard, old Office. Pictures and programs are searched byte for byte instead.
+_PACKED = (b"%PDF", b"PK\x03\x04", b"\x1f\x8b", b"BZh", b"\xfd7zXZ", b"7z\xbc\xaf", b"\x28\xb5\x2f\xfd",
+           b"\xd0\xcf\x11\xe0")
+
+
+_PACKED_WHY = "compressed (its text cannot be searched)"
+# Where tools keep installed packages and caches. In a git project git's own ignore list decides.
+_TOOL_DIRS = (".venv", "venv", "node_modules", "__pycache__", ".tox", ".nox", ".mypy_cache", ".pytest_cache",
+              ".ruff_cache")
+
+
+def _text_file(path, files, word=""):
+    """(text, None), or (None, why it could not be searched). `word` is a plain word of the text
+    looked for: a plain-ASCII file without it cannot hold the text, and "" stands for that file."""
     try:
-        if os.path.getsize(path) > MAX_SEARCH_BYTES:
-            return None
+        size = os.path.getsize(path)
+        if size > MAX_SEARCH_BYTES:
+            return None, "too large (%.1f MB)" % (size / 1e6)
+        if files.total - files.read.get(path, 0) + size > MAX_SEARCH_TOTAL:
+            return None, "past the first %d MB searched for this answer" % (MAX_SEARCH_TOTAL // 1000000)
         with io.open(path, "rb") as fh:
             raw = fh.read()
     except OSError:
-        return None
-    if b"\0" in raw[:4096]:
-        return None          # binary: not searched, and not counted as searched
-    return raw.decode("utf-8", errors="replace")
+        return None, "not readable"
+    files.total += len(raw) - files.read.get(path, 0)
+    files.read[path] = len(raw)
+    if raw.startswith(_PACKED):
+        return None, _PACKED_WHY
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace"), None
+    raw = raw.replace(b"\0", b"")
+    if word and raw.isascii() and word.encode("ascii") not in raw.lower():
+        return "", None
+    return raw.decode("utf-8", errors="replace"), None
 
 
-_TRAIL = re.compile(r"\s*(?:(?:--|\u2013|\u2014|->|\u2192|:|;)\s*.*|\s+(?:found|returns?|"
+_TRAIL = re.compile(r"\s*(?:(?:--|\u2013|\u2014|->|\u2192|:(?![\\/])|;)\s*.*|\s+(?:found|returns?|"
                     r"gives?|with)\b.*)$", re.I)
 
 
@@ -785,14 +970,21 @@ def run_search(line, files):
     if not places:
         return dict(rec, status="struck", hits=None, reason="no file or folder named to search")
     first = None
+    word = max(re.findall(r"[a-z0-9]+", needle) or [""], key=len)
+    skipped, packed = [], []
     for place in places:
-        found = files.inside(place)
-        if not found:
+        got = files.inside(place)
+        if got is None:
             return dict(rec, status="struck", hits=None,
                         reason="%s is not a file or folder inside the repo" % place)
-        for p in found:
-            text = _text_file(p)
+        skipped += got[1]
+        for p in got[0]:
+            text, why = _text_file(p, files, word)
             if text is None:
+                # A PDF OR OFFICE FILE LYING IN THE FOLDER is said beside the result: papers kept next to
+                # the code must not make every absence unprovable. One the finding names is a gap.
+                aside = why == _PACKED_WHY and files.resolve(place.strip()) is None
+                (packed if aside else skipped).append((files.rel_of(p), why))
                 continue
             rec["files"].append(files.rel_of(p))
             hay, starts = D._norm_index(text.splitlines())
@@ -803,10 +995,19 @@ def run_search(line, files):
                     first = (files.rel_of(p), D._line_at(starts, i))
                 i = hay.find(needle, i + 1)
     if not rec["files"]:
+        skipped, packed = skipped + packed, []      # nothing but such files: nothing was searched
+    rec["skipped"] = ["%s: %s" % x for x in skipped]
+    rec["compressed"] = [n for n, _w in packed]
+    files.packed.update(rec["compressed"])
+    if not rec["files"] and not skipped:
         return dict(rec, status="struck", hits=None, reason="no text file to search")
     if rec["hits"]:
         return dict(rec, status="struck", reason="found %d time(s), first at %s:%d"
                     % (rec["hits"], first[0], first[1]))
+    if skipped:
+        # NOT FOUND IN WHAT WAS SEARCHED is not "not there" (audit 2026-12-22).
+        return dict(rec, status="incomplete", reason="not found in %d file(s), but NOT SEARCHED: %d, "
+                    "first %s" % (len(rec["files"]), len(skipped), rec["skipped"][0]))
     return dict(rec, status="verified", reason="")
 
 
@@ -923,8 +1124,8 @@ def assess_finding(block, files):
         label = QUOTE_VERIFIED
     elif search_ok:
         label = SEARCH_VERIFIED
-    elif repro:
-        label = CHECK_PROPOSED
+    elif repro or any(x["status"] == "incomplete" for x in searches):
+        label = CHECK_PROPOSED      # a search consult could not finish is a check still to be done
     else:
         label = OPINION
     opinion = None if label != OPINION else ("declared" if decl else "undeclared")
@@ -935,6 +1136,8 @@ def assess_finding(block, files):
         flags.append("search_found_hits")
     elif any(x["status"] == "struck" for x in searches):
         flags.append("search_struck")
+    if any(x["status"] == "incomplete" for x in searches):
+        flags.append("search_incomplete")
     if opinion == "undeclared":
         flags.append("format_gap")
     if any(c.get("far") for c in ok_quotes):
@@ -952,9 +1155,10 @@ def assess_finding(block, files):
             "reproduction_step": repro, "reproduction_run_by_consult": False}
 
 
-def analyze(text, repo=None, named=(), planted=()):
-    """`planted`: the texts of the lines this seat was asked to copy (its proof of reading)."""
-    files = _Files(repo, named)
+def analyze(text, repo=None, named=(), planted=(), skip=()):
+    """`planted`: the texts of the lines this seat was asked to copy (its proof of reading).
+    `skip`: folders a search leaves out (the round's own output)."""
+    files = _Files(repo, named, skip)
     blocks = split_findings(text, planted)
     out = [assess_finding(b, files) for b in blocks]
     counts = {QUOTE_VERIFIED: 0, SEARCH_VERIFIED: 0, CHECK_PROPOSED: 0, OPINION_DECLARED: 0,
@@ -965,14 +1169,15 @@ def analyze(text, repo=None, named=(), planted=()):
         else:
             counts[f["label"]] += 1
     flagged = {k: sum(1 for f in out if k in f["flags"])
-               for k in ("struck_quote", "search_found_hits", "search_struck",
+               for k in ("struck_quote", "search_found_hits", "search_struck", "search_incomplete",
                          "quote_far_from_cited_line", "no_reasoning", "no_falsifier",
                          "format_gap")}
     # ZERO RECOGNISED IS NOT ZERO FOUND: "0 findings" is said only when the answer says so itself.
     unrecognised = bool(not out and (text or "").strip() and not says_zero(text, planted))
     return {"policy": dict(EVIDENCE_POLICY), "findings": out, "counts": counts,
             "flags": flagged, "total": len(out), "unrecognised": unrecognised,
-            "declared": declared_count(text), "outside": outside_findings(text, blocks, planted),
+            "ignored": files.ignored, "compressed": sorted(files.packed),
+            "tool_dirs": sorted(files.tool_dirs), "declared": declared_count(text), "outside": outside_findings(text, blocks, planted),
             "unplaced": [ln[:200] for ln in unplaced(text, blocks, planted)]}
 
 
@@ -993,6 +1198,18 @@ def summary_line(res):
     if res["flags"].get("search_found_hits"):
         line += "; %d whose search found the text it said was missing" % \
             res["flags"]["search_found_hits"]
+    if res["flags"].get("search_incomplete"):
+        left = sorted({x for f in res.get("findings") or [] for q in f["searches"]
+                       if q["status"] == "incomplete" for x in q["skipped"]})
+        line += "; %d whose search did not cover everything, so absence is NOT confirmed: NOT SEARCHED: %d " \
+            "file(s) or folder(s), first %s" % (res["flags"]["search_incomplete"], len(left), left[0])
+    if res.get("ignored") and c[SEARCH_VERIFIED]:
+        line += "; searches cover the project's files, not those git ignores"
+    if res.get("tool_dirs") and c[SEARCH_VERIFIED]:
+        line += "; searches leave out folders of installed packages and caches (%s)" % ", ".join(res["tool_dirs"])
+    if res.get("compressed") and c[SEARCH_VERIFIED]:
+        line += "; NOT SEARCHED: %d compressed file(s) (PDF, Office, zip), first %s" % (
+            len(res["compressed"]), res["compressed"][0])
     # The answer's own count settles it in any layout; the search for stray lines is for an answer that
     # gives none. A stray line that opens with a severity is named even when the counts agree: numbered
     # "checks passed" can add up to the number of bulleted findings that were lost.

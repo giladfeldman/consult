@@ -58,6 +58,8 @@ import threading
 import unicodedata
 import uuid
 
+import outfiles as O
+
 POLICY_VERSION = "debate-v2"   # v2 (1.2): search checks, declared opinions, CHECK-PROPOSED
 
 EVIDENCE = "evidence_resolution"
@@ -1035,11 +1037,9 @@ def _now():
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _write_json(path, obj):
-    tmp = path + ".tmp"
-    with io.open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(obj, fh, indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
+# Every name a debate writes in its --out-dir.
+OUTPUT_NAME = re.compile(r"^(?:debate\.json|REPORT\.md|(?:judge|guard)-(?:brief|answer)\.md|"
+                         r"stage1-brief\.md|(?:stage1|round\d+)-(?:brief|answer)-[A-Z]\.md)$", re.I)
 
 
 def max_calls(dcfg):
@@ -1077,13 +1077,11 @@ def run_debate(frame, evidence, dcfg, asker, out_dir, seat_provider, state_dir, 
     ledger = []
 
     def persist():
-        _write_json(os.path.join(out_dir, "debate.json"), record)
+        O.put_json(out_dir, "debate.json", record, run_id)
 
     def answer_stage(name, briefs, want_ids, debate_round):
         for lbl, b in briefs.items():
-            with io.open(os.path.join(out_dir, "%s-brief-%s.md" % (name, lbl)), "w",
-                         encoding="utf-8") as fh:
-                fh.write(b)
+            O.put(out_dir, "%s-brief-%s.md" % (name, lbl), b, run_id)
         got = asker(name, briefs, {lbl: label_seat[lbl] for lbl in briefs}, None)
         stage = {"name": name, "answers": {}}
         positions = {}
@@ -1102,9 +1100,7 @@ def run_debate(frame, evidence, dcfg, asker, out_dir, seat_provider, state_dir, 
             else:
                 pos, errs = {}, ["the seat gave no valid answer: %s" % r.get("reason", "")]
                 entry["errors"] = errs
-            with io.open(os.path.join(out_dir, "%s-answer-%s.md" % (name, lbl)), "w",
-                         encoding="utf-8") as fh:
-                fh.write(r.get("text") or "")
+            O.put(out_dir, "%s-answer-%s.md" % (name, lbl), r.get("text") or "", run_id)
             positions[lbl] = pos
             stage["answers"][lbl] = entry
         return stage, positions
@@ -1211,11 +1207,9 @@ def run_debate(frame, evidence, dcfg, asker, out_dir, seat_provider, state_dir, 
         questions = [disagreement_question(by_claim[c], current[c], labels) for c in to_judge]
         log("consult debate: judge (%s) -- %d claim(s)" % (dcfg["judge"], len(to_judge)))
         jb = judge_brief(frame, evidence, dcfg, labels, history, to_judge, questions)
-        with io.open(os.path.join(out_dir, "judge-brief.md"), "w", encoding="utf-8") as fh:
-            fh.write(jb)
+        O.put(out_dir, "judge-brief.md", jb, run_id)
         got = asker("judge", {"J": jb}, {"J": dcfg["judge"]}, dcfg["judge_effort"]).get("J") or {}
-        with io.open(os.path.join(out_dir, "judge-answer.md"), "w", encoding="utf-8") as fh:
-            fh.write(got.get("text") or "")
+        O.put(out_dir, "judge-answer.md", got.get("text") or "", run_id)
         judge_seat = got.get("seat") or dcfg["judge"]
         judge_provider = got.get("provider") or seat_provider.get(judge_seat)
         if got.get("ok"):
@@ -1244,11 +1238,9 @@ def run_debate(frame, evidence, dcfg, asker, out_dir, seat_provider, state_dir, 
                     % (gseat, len(guard_ids)))
                 gq = [disagreement_question(by_claim[c], current[c], labels) for c in guard_ids]
                 gb = judge_brief(frame, evidence, dcfg, labels, history, guard_ids, gq, guard=True)
-                with io.open(os.path.join(out_dir, "guard-brief.md"), "w", encoding="utf-8") as fh:
-                    fh.write(gb)
+                O.put(out_dir, "guard-brief.md", gb, run_id)
                 g = asker("guard", {"G": gb}, {"G": gseat}, None).get("G") or {}
-                with io.open(os.path.join(out_dir, "guard-answer.md"), "w", encoding="utf-8") as fh:
-                    fh.write(g.get("text") or "")
+                O.put(out_dir, "guard-answer.md", g.get("text") or "", run_id)
                 g_seat = g.get("seat") or gseat
                 g_prov = g.get("provider") or seat_provider.get(g_seat)
                 if g.get("ok"):
@@ -1298,8 +1290,7 @@ def run_debate(frame, evidence, dcfg, asker, out_dir, seat_provider, state_dir, 
     ledger_append(state_dir, ledger)
     record["track_record"] = ledger_summary(state_dir)
     persist()
-    with io.open(os.path.join(out_dir, "REPORT.md"), "w", encoding="utf-8") as fh:
-        fh.write(report_md(record))
+    O.put(out_dir, "REPORT.md", report_md(record), run_id)
     return record
 
 
@@ -1503,21 +1494,26 @@ def record_decision(out_dir, claim_id, verdict, note=""):
         try:
             with io.open(dpath, encoding="utf-8") as fh:
                 dec = json.load(fh)
-            if not isinstance(dec, dict) or not isinstance(dec.get("decisions"), list):
+            if not (isinstance(dec, dict) and isinstance(dec.get("decisions"), list)
+                    and re.match(r"^[\w-]+$", str(dec.get("run_id") or ""))):
                 raise ValueError("not a decisions file")
         except (OSError, ValueError) as e:
             raise FrameError("decisions.json is damaged (%s); it was left untouched -- move it "
                              "aside and record again" % e) from e
         if dec.get("run_id") != rec["run_id"]:
             # Decisions made on an earlier debate in this folder do not carry into this one.
-            os.replace(dpath, os.path.join(out_dir, "decisions-%s.json" % dec.get("run_id")))
+            old, n = os.path.join(out_dir, "decisions-%s.json" % dec["run_id"]), 1
+            while os.path.lexists(old):         # never onto a file that is already there
+                n += 1
+                old = os.path.join(out_dir, "decisions-%s-%d.json" % (dec["run_id"], n))
+            os.rename(dpath, old)
             dec = {"run_id": rec["run_id"], "decisions": []}
     row = {"claim": claim_id, "verdict": v, "note": note, "at": _now(),
            "run_id": rec["run_id"],
            "evidence_sha256": {e["id"]: e["sha256"] for e in rec["evidence"]},
            "version": 1 + len([d for d in dec["decisions"] if d["claim"] == claim_id])}
     dec["decisions"].append(row)
-    _write_json(dpath, dec)
+    O.replace(dpath, json.dumps(dec, indent=2, ensure_ascii=False).encode("utf-8"))
     return row, rec
 
 
